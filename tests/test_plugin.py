@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 
-PLUGIN_PATH = Path(__file__).resolve().parents[2] / "profiles" / "iacgenius" / "plugins" / "iacg-desk" / "__init__.py"
+PLUGIN_PATH = Path(__file__).resolve().parents[1] / "profiles" / "iacgenius" / "plugins" / "iacgenius" / "__init__.py"
 spec = importlib.util.spec_from_file_location("iacg_desk_plugin", PLUGIN_PATH)
 plugin = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(plugin)
@@ -111,7 +111,7 @@ def test_pre_llm_call_only_first_turn(tmp_path, monkeypatch):
 def test_human_gate_actions_escalate_to_approval(action):
     verdict = plugin.on_pre_tool_call(tool_name="iacg_mission", args={"action": action, "mission_id": "m_1"})
     assert verdict and verdict["action"] == "approve"
-    assert verdict["rule_key"] == f"iacg-desk:{action}"
+    assert verdict["rule_key"] == f"iacgenius:{action}"
 
 
 @pytest.mark.parametrize("action", ["status", "pickup", "validate", "create", "package", "remember"])

@@ -1,5 +1,7 @@
-"""Hermes plugin for the IaC Genius CE desk.
+"""IaCGenius: one Hermes plugin with the mission tools, the board tab and the desk engine.
 
+- `iacg_desk/`: the deterministic engine (standard library only), run as a subprocess or as a service.
+- `dashboard/`: the IaC Board tab.
 - `iacg_mission` tool: structured access to the desk (socket first, CLI fallback). approve/confirm/deliver
   are escalated to Hermes's human approval gate; model-supplied tree/out are confined to the work dir.
 - `iacg_templates` tool: read-only MCP grounding guidance — no template catalog ships.
@@ -7,7 +9,8 @@
 - pre_tool_call: HARD boundary — refuse `terraform apply`, `tofu apply` and cloud write commands, and
   require a human approval for approve/confirm/deliver.
 
-local.json (gitignored) holds the socket path + data dir; env IACG_SOCKET / IACG_HOME override.
+With no settings the plugin runs its own engine and keeps state in ~/.iacg and missions in ~/iacg-work.
+local.json (written by the EC2 install) or env IACG_SOCKET / IACG_HOME point it at a desk service instead.
 """
 from __future__ import annotations
 
@@ -32,7 +35,7 @@ def _settings() -> dict:
     home = os.environ.get("IACG_HOME") or data.get("home") or str(Path.home() / ".iacg")
     return {
         "python": os.environ.get("IACG_PYTHON") or data.get("python") or sys.executable,
-        "src": os.environ.get("IACG_SRC") or data.get("src") or "",
+        "src": os.environ.get("IACG_SRC") or data.get("src") or str(HERE),
         "home": home,
         "socket": os.environ.get("IACG_SOCKET") or data.get("socket") or "",
         "work": os.environ.get("IACG_WORK") or data.get("work") or str(Path(home).parent / "iacg-work"),
@@ -60,8 +63,8 @@ def _child_env(action: str | None = None) -> dict:
     env = {k: os.environ[k] for k in keep if k in os.environ}
     env["IACG_HOME"] = s["home"]
     env["PYTHONIOENCODING"] = "utf-8"
-    if s["src"]:
-        env["PYTHONPATH"] = s["src"] + os.pathsep + env.get("PYTHONPATH", "")
+    env["PYTHONPATH"] = s["src"]  # only the engine: Hermes's own packages stay out of it
+    env["PYTHONDONTWRITEBYTECODE"] = "1"  # keep the installed plugin tree as reviewed
     if action == "deliver":
         token = _github_token()
         if token:
@@ -101,28 +104,29 @@ def _socket_call(path: str, args: list, timeout: float) -> dict:
     return json.loads(b"".join(chunks))
 
 
-def _run(args: list, timeout: int = TIMEOUT) -> str:
+def desk_call(args: list, timeout: int = TIMEOUT) -> tuple[int, str, str]:
+    """(exit code, stdout, stderr) from the desk service when one is configured, else the bundled engine.
+    Raises OSError / ValueError / subprocess.TimeoutExpired when it cannot be reached."""
     s = _settings()
     if s["socket"]:
-        try:
-            reply = _socket_call(s["socket"], args, timeout + 60)
-        except (OSError, ValueError) as exc:
-            return f"iacg desk service unavailable at {s['socket']}: {exc}"
-        out, err, rc = (reply.get("stdout") or "").strip(), (reply.get("stderr") or "").strip(), reply.get("rc", 1)
-        if rc != 0:
-            return f"iacg {args[0]} failed (exit {rc}): {err[-1500:] or out[-1500:]}"
-        return out or "(no output)"
-    env = _child_env(args[0] if args else None)
+        reply = _socket_call(s["socket"], args, timeout + 60)
+        return reply.get("rc", 1), (reply.get("stdout") or "").strip(), (reply.get("stderr") or "").strip()
+    proc = subprocess.run([s["python"], "-m", "iacg_desk", *args], capture_output=True, text=True,
+                          encoding="utf-8", errors="replace", timeout=timeout, env=_child_env(args[0] if args else None))
+    return proc.returncode, (proc.stdout or "").strip(), (proc.stderr or "").strip()
+
+
+def _run(args: list, timeout: int = TIMEOUT) -> str:
+    s = _settings()
     try:
-        proc = subprocess.run([s["python"], "-m", "iacg_desk", *args], capture_output=True, text=True,
-                              encoding="utf-8", errors="replace", timeout=timeout, env=env)
+        rc, out, err = desk_call(args, timeout)
     except subprocess.TimeoutExpired:
         return f"iacg {args[0]} timed out after {timeout}s"
-    except OSError as exc:
-        return f"iacg desk could not start ({s['python']}): {exc}"
-    out = (proc.stdout or "").strip()
-    if proc.returncode != 0:
-        return f"iacg {args[0]} failed (exit {proc.returncode}): {(proc.stderr or '').strip()[-1500:] or out[-1500:]}"
+    except (OSError, ValueError) as exc:
+        where = f"service unavailable at {s['socket']}" if s["socket"] else f"could not start ({s['python']})"
+        return f"iacg desk {where}: {exc}"
+    if rc != 0:
+        return f"iacg {args[0]} failed (exit {rc}): {err[-1500:] or out[-1500:]}"
     return out or "(no output)"
 
 
@@ -154,7 +158,9 @@ def handle_mission(params: dict, **_kwargs) -> str:
             args += ["--set", f"{key}={value}"]
         for key in p.get("must_ask") or []:
             args += ["--must-ask", str(key)]
-        return _run(args)
+        out = _run(args)
+        found = re.search(r'"mission_id": "(m_[0-9a-f]+)"', out)
+        return out + (f"\nWrite this mission's .tf files in {Path(_settings()['work']) / found.group(1)}" if found and not tree else "")
     if action == "onboard":
         return _run(["onboard"] + (["--confirm", "--by", str(p["by"])] if p.get("confirm") and p.get("by") else []),
                     timeout=1800)
@@ -398,12 +404,12 @@ def on_pre_tool_call(tool_name: str = "", args: dict | None = None, **_kwargs):
         return {"action": "approve",
                 "message": f"IaCGenius '{act}' is a human decision (acceptance / scope freeze / delivery). "
                            "A person must approve it; the agent cannot grant it for them.",
-                "rule_key": f"iacg-desk:{act}"}
+                "rule_key": f"iacgenius:{act}"}
     command = args.get("command") or args.get("cmd") or ""
     if tool_name in SHELL_TOOLS or command:
         reason = refused_command(str(command))
         if reason:
-            return {"action": "block", "message": f"REFUSED by iacg-desk: {reason}."}
+            return {"action": "block", "message": f"REFUSED by iacgenius: {reason}."}
     return None
 
 

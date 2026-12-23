@@ -1,6 +1,6 @@
 # IaC Genius Community Edition — Hermes profile `iacgenius`.
-# Schema version of the pinned Hermes image (v0.23.1); without it Hermes treats the file as pre-v12.
-_config_version: 50
+# Schema version of the pinned Hermes image (v1.0.8); without it Hermes treats the file as pre-v12.
+_config_version: 60
 model:
   default: __MODEL_NAME__
   provider: custom
@@ -13,12 +13,10 @@ display:
   show_reasoning: false
 streaming:
   enabled: false
-# The iacg-desk plugin is built (profiles/iacgenius/plugins/iacg-desk); the iacg-board tab
-# lives in dashboard-plugins/ and is discovered by the dashboard.
+# One plugin: the mission tools, the apply guard, the desk engine and the IaC Board tab.
 plugins:
   enabled:
-    - iacg-desk
-    - iacg-board
+    - iacgenius
 platform_toolsets:
   cli: [skills, clarify, file]
 kanban:

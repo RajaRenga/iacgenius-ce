@@ -14,11 +14,12 @@ small and test each piece. The PI coding agent may share the work.
      `the_bounded_repair_budget_is_spent`. Never an endless loop.
    - Delivery: GitHub PR whose body is the ledger, then read the commit back. Key isolated from the agent.
    - A Unix-socket CLI/API the plugin calls (mirror the RGCE desk shape).
-2. **iacg-desk plugin** (`profiles/iacgenius/plugins/iacg-desk`): `plugin.yaml` + `__init__.py` with `register(ctx)`.
+2. **iacgenius plugin** (`profiles/iacgenius/plugins/iacgenius`), the only plugin: `plugin.yaml` + `__init__.py` with
+   `register(ctx)`, and the engine in `iacg_desk/`.
    - Tools: `iacg_mission` (action=create/status/validate/approve/deliver), `iacg_templates` (ground via MCP).
-   - Hooks: `on_session_start` shows the mission board; `pre_tool_call` refuses `terraform apply`/`tofu apply`/cloud writes.
+   - Hooks: `pre_llm_call` shows the mission board; `pre_tool_call` refuses `terraform apply`/`tofu apply`/cloud writes.
    - Enable it in `config.yaml` once built.
-3. **iacg-board dashboard plugin** (`profiles/iacgenius/dashboard-plugins/iacg-board`): serves the issue board the
+3. **IaC Board tab** (the same plugin's `dashboard/` folder): serves the issue board the
    desk writes — findings, evidence, attempts spent/allowed, disposition, next owner. Never invent live state.
 
 ## Grounding (no template catalog ships)

@@ -1,7 +1,7 @@
 """IaC Genius CE desk: deterministic mission state, evidence, gates and delivery."""
 import os
 
-__version__ = "0.1.0"
+__version__ = "0.2.0"
 
 # Minimal environment for the validation toolchain (terraform / tflint / checkov). Never forward the
 # desk's full environment: it may hold IACG_GITHUB_TOKEN or model-provider keys, and those tools — or
