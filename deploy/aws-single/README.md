@@ -24,7 +24,8 @@ terraform apply -var-file=local.tfvars
 ```
 
 First boot installs docker, pulls the pinned Hermes image, restores the Hermes home, seeds the model and starts
-the gateway. Then open the dashboard over SSM and tell Hermes to read `BUILD-BRIEF.md` and start building.
+the gateway with the desk, the `iacgenius` plugin and the toolchain ready. Then open the dashboard over SSM and say what
+you want to build.
 
 ## Open the dashboard
 SSM port-forward to `http://127.0.0.1:9126`. The login is in `/data/hermes/iacgenius-login.json` on the instance.
@@ -33,10 +34,18 @@ SSM port-forward to `http://127.0.0.1:9126`. The login is in `/data/hermes/iacge
 - Stop: `running = false` and apply (scale to zero). State stays in S3. Start: `running = true`.
 - Remove: `terraform destroy`. The bucket is kept unless `delete_data_on_destroy = true`.
 
+## Upgrade to 0.2.0 (Hermes 1.0.8, one plugin)
+Rebuild the archive, `terraform apply`, then replace the instance (`running = false`, apply, `running = true`, apply).
+- Force a checkpoint first (`systemctl start iacgenius-checkpoint.service`) and keep a copy of the bucket's `state/`
+  folder: Hermes 1.0.8 upgrades its session database the first time it opens an older home, so going back needs that copy.
+- The boot replaces the `iacg-desk` and `iacg-board` plugins with `iacgenius` and enables it. Missions, remembered
+  conventions and chats are kept.
+
 ## On the instance
 - `iacgenius-hermes.service` — the pinned Hermes container, profile `iacgenius`, no AWS credentials.
 - `iacgenius-checkpoint.timer` — mirrors state to S3 (see below).
-- The iacg desk, plugin, board and toolchain are built on the instance from `BUILD-BRIEF.md`.
+- `iacg-desk.service` — the desk engine, on a Unix socket the plugin talks to.
+- The `iacgenius` plugin (tools, apply guard and the IaC Board tab) and the toolchain are installed at every boot.
 
 ## State durability (optional incremental S3 sync)
 

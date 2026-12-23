@@ -1,12 +1,14 @@
 """Dashboard tab backend: serve the board snapshot the desk writes.
 
-The page is <data>/board.html, written by `iacg_desk board`. Refresh re-renders the
-snapshot from the durable store over the desk's Unix socket — never invented live state.
+The page is <data>/board.html, written by `iacg_desk board`. Refresh asks the desk to re-render the
+snapshot from the durable store, through the same connection the plugin's tools use (the desk service
+when one is configured, else the bundled engine); it is never invented live state.
 """
 from __future__ import annotations
 
+import importlib.util
 import json
-import socket
+import subprocess
 import threading
 from pathlib import Path
 
@@ -14,9 +16,9 @@ from fastapi import APIRouter, HTTPException
 from fastapi.responses import HTMLResponse
 
 router = APIRouter()
-HERE = Path(__file__).resolve().parent
-DEFAULTS = {"socket": "/run/iacg/iacg.sock", "board": "/data/iacg/board.html",
-            "status": "/data/iacg/board.json"}
+_spec = importlib.util.spec_from_file_location("iacgenius_plugin_core", Path(__file__).resolve().parents[1] / "__init__.py")
+core = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(core)
 REFRESH = threading.Lock()
 
 EMPTY = """<!doctype html><html lang="en"><head><meta charset="utf-8"><title>IaC Genius board</title>
@@ -28,34 +30,15 @@ mission (<code>iacg_mission action=create</code>) or press Refresh once the desk
 <code>board.html</code> and this page appears.</p></main></body></html>"""
 
 
-def _settings() -> dict:
-    try:
-        return json.loads((HERE.parent / "local.json").read_text(encoding="utf-8"))
-    except (FileNotFoundError, json.JSONDecodeError):
-        return {}
-
-
 def _path(name: str) -> Path:
-    return Path(_settings().get(name) or DEFAULTS[name])
+    return Path(core._settings()["home"]) / name
 
 
 def _desk(args: list, timeout: int = 300) -> str:
-    path = _settings().get("socket") or DEFAULTS["socket"]
     try:
-        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as conn:
-            conn.settimeout(timeout + 30)
-            conn.connect(path)
-            conn.sendall(json.dumps({"args": args}).encode() + b"\n")
-            chunks = []
-            while True:
-                chunk = conn.recv(65536)
-                if not chunk:
-                    break
-                chunks.append(chunk)
-        reply = json.loads(b"".join(chunks))
-    except (OSError, ValueError) as exc:
-        raise HTTPException(503, f"the desk service is not reachable: {exc}") from None
-    rc, out, err = reply.get("rc", 1), reply.get("stdout") or "", reply.get("stderr") or ""
+        rc, out, err = core.desk_call(args, timeout)
+    except (OSError, ValueError, subprocess.TimeoutExpired) as exc:
+        raise HTTPException(503, f"the desk is not reachable: {exc}") from None
     if rc != 0:
         message = (err or out).strip().splitlines()
         raise HTTPException(400, message[-1] if message else f"iacg {args[0]} failed")
@@ -64,7 +47,7 @@ def _desk(args: list, timeout: int = 300) -> str:
 
 def _status() -> dict:
     try:
-        data = json.loads(_path("status").read_text(encoding="utf-8"))
+        data = json.loads(_path("board.json").read_text(encoding="utf-8"))
     except (FileNotFoundError, json.JSONDecodeError):
         return {"generated_at": None, "missions": 0, "summary": "no snapshot yet"}
     return {"generated_at": data.get("generated_at"), "missions": len(data.get("missions", [])),
@@ -91,7 +74,7 @@ def refresh() -> dict:
 @router.get("/page", response_class=HTMLResponse)
 def page() -> HTMLResponse:
     try:
-        text = _path("board").read_text(encoding="utf-8")
+        text = _path("board.html").read_text(encoding="utf-8")
     except (FileNotFoundError, PermissionError):
         return HTMLResponse(EMPTY, status_code=404, headers={"Cache-Control": "no-store"})
     return HTMLResponse(text, headers={"Cache-Control": "no-store"})

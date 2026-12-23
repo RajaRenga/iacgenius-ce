@@ -74,22 +74,29 @@ mission also remembers its org-level choices automatically.
 
 ## Run it
 
-One Spot instance, a pinned Hermes image, your model key. See
-[`deploy/aws-single/README.md`](deploy/aws-single/README.md). The toolchain (terraform, tflint, checkov) and
-a shared provider cache install once at onboarding and are reused, so there are no per-mission provider
-downloads.
+There are two ways to run it. Both use the same single plugin, `iacgenius`: the mission tools, the desk engine,
+the guard that refuses `apply`, and the **IaC Board** tab.
 
-The two plugins, `iacg-desk` and `iacg-board`, are submitted to the Hermes plugin catalog and awaiting
-review. Until they are listed, the `iacgenius` profile in this repo enables them directly. Once listed:
+**The full Community Edition on AWS.** One instance, a pinned Hermes 1.0.8 image, your model key, plus the
+`iacgenius` profile and its skills. See [`deploy/aws-single/README.md`](deploy/aws-single/README.md). The toolchain
+(terraform, tflint, checkov) and a shared provider cache install once and are reused, so there are no per-mission
+provider downloads.
+
+**Just the plugin, in the Hermes you already run** (Linux, Hermes 0.23.1 or later):
 
 ```bash
-hermes plugins install iacg-desk && hermes plugins enable iacg-desk
-hermes plugins install iacg-board && hermes plugins enable iacg-board
+hermes plugins install iacgenius && hermes plugins enable iacgenius
 ```
+
+Install `terraform`, `tflint` and `checkov` yourself on this path; a tool that is missing is reported as `NOT_RUN`.
+The plugin has no skills of its own. Details are in the [plugin README](profiles/iacgenius/plugins/iacgenius/README.md).
+
+Coming from the separate `iacg-desk` and `iacg-board` plugins? See
+[what to remove](profiles/iacgenius/plugins/iacgenius/README.md#coming-from-iacg-desk-and-iacg-board).
 
 ## Status
 
-Early build (0.1.0). It proposes validated code and a reviewable PR; it does not apply infrastructure.
+Early build (0.2.0, on Hermes 1.0.8). It proposes validated code and a reviewable PR; it does not apply infrastructure.
 
 ## License
 

@@ -7,7 +7,7 @@ can review. It runs on [Hermes Agent](https://github.com/NousResearch/hermes-age
 anything** and holds **no cloud credentials** — you stay the one who runs `terraform apply`, somewhere
 else, after you have read the diff.
 
-This guide walks you through it with real screenshots from a running installation: set it up, ask for
+Already run Hermes? You can add [just the plugin](../README.md#run-it) instead. This guide covers the full edition: it walks you through it with real screenshots from a running installation: set it up, ask for
 something, watch it validate, read the board, make the decisions, and finish with a PR or a download.
 Everything shown here was captured from a live mission, not mocked up.
 
@@ -70,7 +70,8 @@ once at onboarding and are reused — no per-mission provider downloads.
 
 ![The Hermes chat, ready with the IaCGenius skills loaded](media/screens/guide-02-chat.png)
 
-The banner tells you what is loaded: **16 skills, 1 MCP, 11 tools**, on the pinned Hermes `v0.23.1`.
+The banner tells you what is loaded: **16 skills, 1 MCP, 11 tools**, on the pinned Hermes
+(the screenshots show v0.23.1; this release pins v1.0.8, whose screens can look a little different).
 Chat is where you talk to IaCGenius; the **IaC Board** tab is where you watch missions; the **Files** tab
 is where you read and download the code.
 
@@ -319,7 +320,7 @@ remembered conventions carry forward unless you override them for a special requ
 
 ---
 
-*Early build (0.1.0). It proposes validated code and a reviewable PR; it does not apply infrastructure.
+*Early build (0.2.0). It proposes validated code and a reviewable PR; it does not apply infrastructure.
 The deeper user path — board → investigate → decide → finish → resume — is in
 [`WORKFLOW.md`](WORKFLOW.md). Deployment details are in
 [`deploy/aws-single/README.md`](../deploy/aws-single/README.md).*

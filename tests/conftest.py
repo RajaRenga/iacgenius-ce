@@ -1,4 +1,10 @@
+import sys
+from pathlib import Path
+
 import pytest
+
+PLUGIN = Path(__file__).resolve().parents[1] / "profiles" / "iacgenius" / "plugins" / "iacgenius"
+sys.path.insert(0, str(PLUGIN))
 
 from iacg_desk.store import Store
 

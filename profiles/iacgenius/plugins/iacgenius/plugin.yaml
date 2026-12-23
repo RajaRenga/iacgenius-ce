@@ -1,0 +1,13 @@
+name: iacgenius
+version: "0.2.0"
+requires_hermes: ">=0.23.1"
+description: "IaC Genius Community Edition: turn a plain-language request into validated Terraform/OpenTofu and a reviewable PR. One plugin with the mission tools, the desk engine and the IaC Board tab; a hard refusal of terraform/tofu apply and cloud write commands; and a human approval for approve/confirm/deliver."
+author: IaCGenius
+license: Apache-2.0
+homepage: https://github.com/RajaRenga/iacgenius-ce
+provides_tools:
+  - iacg_mission
+  - iacg_templates
+provides_hooks:
+  - pre_llm_call
+  - pre_tool_call

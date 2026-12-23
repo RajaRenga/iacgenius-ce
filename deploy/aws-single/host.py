@@ -25,6 +25,7 @@ WORK_HOME = Path('/data/iacg-work')
 DESK_RUNDIR = Path('/run/iacg')
 DESK_SOCKET = DESK_RUNDIR / 'desk.sock'
 PROFILE = 'iacgenius'
+PLUGIN = 'iacgenius'  # one plugin: tools, guard, board tab and desk engine
 CONTAINER = 'iacgenius'
 NETWORK = 'iacgenius'
 SUBNET = '172.30.0.0/24'
@@ -179,7 +180,7 @@ def sync_profile():
     profile.mkdir(parents=True, exist_ok=True)
     shutil.copy2(package / 'SOUL.md', profile / 'SOUL.md')
     shutil.copy2(package / 'BUILD-BRIEF.md', profile / 'BUILD-BRIEF.md')
-    for sub in ('skills', 'plugins', 'dashboard-plugins'):
+    for sub in ('skills', 'plugins'):
         src = package / sub
         if not src.exists():
             continue
@@ -187,31 +188,33 @@ def sync_profile():
         if dst.exists():
             shutil.rmtree(dst)
         shutil.copytree(src, dst, ignore=shutil.ignore_patterns('__pycache__', 'local.json'))
-    (profile / 'plugins' / 'iacg-desk' / 'local.json').write_text(json.dumps(
-        {'socket': DESK_SOCKET.as_posix(), 'home': DESK_HOME.as_posix()}))
-    board_local = json.dumps({'socket': DESK_SOCKET.as_posix(), 'board': (DESK_HOME / 'board.html').as_posix(),
-                              'status': (DESK_HOME / 'board.json').as_posix()})
-    (profile / 'dashboard-plugins' / 'iacg-board' / 'local.json').write_text(board_local)
-    # Hermes serves user dashboard plugins from the home plugins dir too (mirror RGCE).
-    tab = HERMES_HOME / 'plugins' / 'iacg-board'
+    local = json.dumps({'socket': DESK_SOCKET.as_posix(), 'home': DESK_HOME.as_posix(), 'work': WORK_HOME.as_posix()})
+    (profile / 'plugins' / PLUGIN / 'local.json').write_text(local)
+    # The dashboard also reads tabs from the Hermes home, so the plugin lives there too.
+    tab = HERMES_HOME / 'plugins' / PLUGIN
     if tab.exists():
         shutil.rmtree(tab)
-    shutil.copytree(package / 'dashboard-plugins' / 'iacg-board', tab,
-                    ignore=shutil.ignore_patterns('__pycache__', 'local.json'))
-    (tab / 'local.json').write_text(board_local)
-    # Dashboard plugin discovery is profile-scoped: the board must also live in the profile's own
-    # plugins dir, or the tab is invisible when the dashboard is opened on that profile.
-    profile_tab = profile / 'plugins' / 'iacg-board'
-    if profile_tab.exists():
-        shutil.rmtree(profile_tab)
-    shutil.copytree(package / 'dashboard-plugins' / 'iacg-board', profile_tab,
-                    ignore=shutil.ignore_patterns('__pycache__', 'local.json'))
-    (profile_tab / 'local.json').write_text(board_local)
+    shutil.copytree(profile / 'plugins' / PLUGIN, tab)
+    # Up to 0.1.0 this was two plugins; drop what an earlier release installed.
+    for old in (profile / 'dashboard-plugins' / 'iacg-board', HERMES_HOME / 'plugins' / 'iacg-board'):
+        if old.exists():
+            shutil.rmtree(old)
     for path in [profile, *profile.rglob('*'), tab, *tab.rglob('*')]:
         if hasattr(os, 'lchown'):
             os.lchown(path, UID, UID)
         if not path.is_symlink():
             path.chmod(0o755 if path.is_dir() else (0o600 if path.name == '.env' else 0o644))
+
+
+def enable_plugin():
+    # A profile restored from 0.1.0 still enables the two old names: without this the desk would come
+    # up without its tools and without the guard that refuses apply. Stop the boot if it cannot be enabled.
+    for _ in range(30):  # the container may still be initializing
+        got = in_container('hermes', '-p', PROFILE, 'plugins', 'enable', PLUGIN, check=False, capture_output=True)
+        if got.returncode == 0:
+            return
+        time.sleep(2)
+    raise RuntimeError(f'could not enable the {PLUGIN} plugin: {(got.stderr or got.stdout).strip()[-300:]}')
 
 
 DESK_CODE = Path('/opt/iacg/src')
@@ -223,7 +226,7 @@ def install_desk_code():
     dst = DESK_CODE / 'iacg_desk'
     if dst.exists():
         shutil.rmtree(dst)
-    shutil.copytree(SOURCE / 'iacg_desk', dst, ignore=shutil.ignore_patterns('__pycache__'))
+    shutil.copytree(SOURCE / 'profiles' / PROFILE / 'plugins' / PLUGIN / 'iacg_desk', dst, ignore=shutil.ignore_patterns('__pycache__'))
     run('chown', '-R', f'{UID}:{UID}', '/opt/iacg')
     run('chmod', '-R', 'u+rwX,go+rX', '/opt/iacg')
     # The provider cache must be writable by the desk user (a root-owned plugins dir blocks init).
@@ -378,12 +381,13 @@ def main():
         subprocess.run(['docker', 'exec', CONTAINER, 'hermes', 'profile', 'install', '/opt/iacgenius-package',
                         '--name', PROFILE, '--yes'], check=True)
     sync_profile()
+    enable_plugin()
     seed_model_key()
     in_container('hermes', 'profile', 'use', PROFILE)
     run('docker', 'restart', CONTAINER)
     run('systemctl', 'start', 'iacgenius-checkpoint.timer')
     print('IaC Genius CE ready. Dashboard: SSM tunnel to 127.0.0.1:%d; login in %s.' % (PORT, LOGIN))
-    print('Next: open the dashboard, say "read BUILD-BRIEF.md and start building"; the iacg desk is already running.')
+    print('Next: open the dashboard and say what you want to build; the desk, plugin and toolchain are ready.')
 
 
 if __name__ == '__main__':

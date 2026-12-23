@@ -167,7 +167,7 @@ locals {
     archive_key         = aws_s3_object.source.key, archive_sha256 = filesha256(var.source_zip),
     model_secret        = var.model_secret_arn, model_name = var.model_name, model_base_url = var.model_base_url,
     container_memory_mb = var.container_memory_mb,
-    image               = "nousresearch/hermes-agent:v0.23.1@sha256:276d44685c65c0cb2a25f190b63c65c8906f9dc76486fb1c05ae71b5826bda08"
+    image               = "nousresearch/hermes-agent:v1.0.8@sha256:9e2becbb852d515be0261ae813bffbfc5bd0389446e90e7518f93b4d58be90a0"
   }
 }
 
