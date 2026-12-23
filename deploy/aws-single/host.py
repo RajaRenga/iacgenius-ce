@@ -180,14 +180,14 @@ def sync_profile():
     profile.mkdir(parents=True, exist_ok=True)
     shutil.copy2(package / 'SOUL.md', profile / 'SOUL.md')
     shutil.copy2(package / 'BUILD-BRIEF.md', profile / 'BUILD-BRIEF.md')
-    for sub in ('skills', 'plugins'):
-        src = package / sub
-        if not src.exists():
-            continue
-        dst = profile / sub
-        if dst.exists():
-            shutil.rmtree(dst)
-        shutil.copytree(src, dst, ignore=shutil.ignore_patterns('__pycache__', 'local.json'))
+    # Only what this release ships is replaced: other plugins in the profile are the user's. Up to 0.1.0 this
+    # was two plugins, so drop those as well.
+    for old in (profile / 'skills', *(profile / 'plugins' / name for name in (PLUGIN, 'iacg-desk', 'iacg-board')),
+                profile / 'dashboard-plugins' / 'iacg-board', HERMES_HOME / 'plugins' / 'iacg-board'):
+        if old.exists():
+            shutil.rmtree(old)
+    for part in ('skills', f'plugins/{PLUGIN}'):
+        shutil.copytree(package / part, profile / part, ignore=shutil.ignore_patterns('__pycache__', 'local.json'))
     local = json.dumps({'socket': DESK_SOCKET.as_posix(), 'home': DESK_HOME.as_posix(), 'work': WORK_HOME.as_posix()})
     (profile / 'plugins' / PLUGIN / 'local.json').write_text(local)
     # The dashboard also reads tabs from the Hermes home, so the plugin lives there too.
@@ -195,10 +195,10 @@ def sync_profile():
     if tab.exists():
         shutil.rmtree(tab)
     shutil.copytree(profile / 'plugins' / PLUGIN, tab)
-    # Up to 0.1.0 this was two plugins; drop what an earlier release installed.
-    for old in (profile / 'dashboard-plugins' / 'iacg-board', HERMES_HOME / 'plugins' / 'iacg-board'):
-        if old.exists():
-            shutil.rmtree(old)
+    config = profile / 'config.yaml'
+    if config.exists():
+        lines = config.read_text().splitlines(keepends=True)
+        config.write_text(''.join(line for line in lines if line.strip() not in ('- iacg-desk', '- iacg-board')))
     for path in [profile, *profile.rglob('*'), tab, *tab.rglob('*')]:
         if hasattr(os, 'lchown'):
             os.lchown(path, UID, UID)

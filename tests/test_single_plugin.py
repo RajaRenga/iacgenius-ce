@@ -85,10 +85,12 @@ def test_host_installs_one_plugin_and_drops_the_old_two(tmp_path, monkeypatch):
     monkeypatch.setattr(host.os, "lchown", lambda *a: None, raising=False)
     profile = tmp_path / "profiles/iacgenius"
     for old in (tmp_path / "plugins/iacg-board", profile / "plugins/iacg-board", profile / "plugins/iacg-desk",
-                profile / "dashboard-plugins/iacg-board"):
+                profile / "dashboard-plugins/iacg-board", profile / "plugins/the-users-own"):
         old.mkdir(parents=True)
+    (profile / "config.yaml").write_text("plugins:\n  enabled:\n    - iacg-desk\n    - iacg-board\n    - google\nkanban: {}\n", encoding="utf-8")
     host.sync_profile()
-    assert [p.name for p in (profile / "plugins").iterdir()] == ["iacgenius"]
+    assert (profile / "config.yaml").read_text(encoding="utf-8") == "plugins:\n  enabled:\n    - google\nkanban: {}\n"
+    assert sorted(p.name for p in (profile / "plugins").iterdir()) == ["iacgenius", "the-users-own"]
     assert [p.name for p in (tmp_path / "plugins").iterdir()] == ["iacgenius"]
     assert not (profile / "dashboard-plugins/iacg-board").exists()
     for copy in (profile / "plugins/iacgenius", tmp_path / "plugins/iacgenius"):
