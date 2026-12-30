@@ -21,11 +21,9 @@ def load(path, name):
 
 
 @pytest.fixture
-def standalone(tmp_path, monkeypatch):
+def standalone(hermes, tmp_path, monkeypatch):
     """The plugin as the marketplace installs it: no desk service, no settings, no engine on the path."""
-    for name in ("IACG_SOCKET", "IACG_SRC", "IACG_PYTHON", "IACG_WORK", "PYTHONPATH"):
-        monkeypatch.delenv(name, raising=False)
-    monkeypatch.setenv("IACG_HOME", str(tmp_path / "state"))
+    monkeypatch.delenv("PYTHONPATH", raising=False)
     monkeypatch.chdir(tmp_path)
     return load(PLUGIN / "__init__.py", "iacgenius_standalone")
 
@@ -53,20 +51,12 @@ def test_hermes_version_pins_agree():
     assert f"(v{image.group(1)})" in (ROOT / "profiles/iacgenius/config.yaml").read_text(encoding="utf-8")
 
 
-def test_works_without_a_desk_service(standalone, monkeypatch):
-    monkeypatch.setenv("PYTHONPATH", "/hermes/own/packages")
+def test_works_without_a_desk_service(standalone, tmp_path):
     out = standalone.handle_mission({"action": "create", "title": "private bucket"})
     mid = re.search(r'"mission_id": "(m_[0-9a-f]+)"', out).group(1)
-    assert str(Path(standalone._settings()["work"]) / mid) in out
+    tree = tmp_path / "hermes/plugin-data/iacgenius/missions" / mid
+    assert tree.is_dir() and json.JSONDecoder().raw_decode(out)[0]["tree"] == str(tree)
     assert mid in standalone.handle_mission({"action": "status", "mission_id": mid})
-    assert standalone._child_env()["PYTHONPATH"] == str(PLUGIN)
-
-
-def test_configured_service_that_is_down_is_reported(standalone, tmp_path, monkeypatch):
-    monkeypatch.setenv("IACG_SOCKET", str(tmp_path / "missing.sock"))
-    if not hasattr(standalone.socket, "AF_UNIX"):
-        monkeypatch.setattr(standalone, "_socket_call", lambda *a: (_ for _ in ()).throw(FileNotFoundError("no socket")))
-    assert "service unavailable" in standalone.handle_mission({"action": "board"})
 
 
 def test_board_tab_uses_the_same_engine(standalone, tmp_path):
@@ -75,7 +65,7 @@ def test_board_tab_uses_the_same_engine(standalone, tmp_path):
     assert api.page().status_code == 404 and api.status()["missions"] == 0
     assert api.refresh()["ok"] is True
     assert api.page().status_code == 200
-    assert (tmp_path / "state" / "board.html").is_file()
+    assert (tmp_path / "hermes/plugin-data/iacgenius/state/board.html").is_file()
 
 
 def test_host_installs_one_plugin_and_drops_the_old_two(tmp_path, monkeypatch):
@@ -95,7 +85,7 @@ def test_host_installs_one_plugin_and_drops_the_old_two(tmp_path, monkeypatch):
     assert not (profile / "dashboard-plugins/iacg-board").exists()
     for copy in (profile / "plugins/iacgenius", tmp_path / "plugins/iacgenius"):
         local = json.loads((copy / "local.json").read_text(encoding="utf-8"))
-        assert local == {"socket": "/run/iacg/desk.sock", "home": "/data/iacg", "work": "/data/iacg-work"}
+        assert local == {"socket": "/run/iacg/desk.sock", "home": "/data/iacg", "work": "/data/iacg-work", "profile": "iacgenius"}
         assert (copy / "dashboard/manifest.json").is_file() and (copy / "iacg_desk/cli.py").is_file()
 
 

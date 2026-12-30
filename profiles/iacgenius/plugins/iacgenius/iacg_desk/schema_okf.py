@@ -11,13 +11,13 @@ import shutil
 import tempfile
 from pathlib import Path
 
-from . import tool_env
+from . import toolchain
+from .toolchain import PROVIDER_SOURCE
 from .validate import default_runner
-
-PROVIDER_SOURCE = {"aws": "hashicorp/aws", "azure": "hashicorp/azurerm", "gcp": "hashicorp/google"}
 
 
 def cache_path(store, provider, version) -> Path:
+    toolchain.check_provider(provider, version)  # both end up in a path and in generated HCL
     return store.data_dir / "schema" / f"{provider}@{version}.json"
 
 
@@ -33,21 +33,20 @@ def extract(store, provider, version, iac_tool="terraform", runner=None, which=s
         store.schema_put(provider, version, "NOT_RUN", reason=reason)
         return {"status": "NOT_RUN", "provider": provider, "version": version, "reason": reason}
     runner = runner or default_runner
-    source = PROVIDER_SOURCE.get(provider, f"hashicorp/{provider}")
-    with tempfile.TemporaryDirectory(prefix="iacg-schema-") as tmp:
-        Path(tmp, "main.tf").write_text(
+    source = PROVIDER_SOURCE[provider]
+    with tempfile.TemporaryDirectory(prefix="iacg-schema-", ignore_cleanup_errors=True) as tmp:
+        stack = Path(tmp, "stack")
+        stack.mkdir()
+        (stack / "main.tf").write_text(
             "terraform {\n  required_providers {\n"
             f"    {provider} = {{\n      source = \"{source}\"\n      version = \"{version}\"\n    }}\n  }}\n}}\n",
             encoding="utf-8")
-        cache = store.data_dir / "plugins"
-        cache.mkdir(parents=True, exist_ok=True)
-        import os
-        env = tool_env(TF_PLUGIN_CACHE_DIR=str(cache))
+        env = toolchain.environment(store.data_dir / "plugins", Path(tmp))
         # Use the shared provider cache: init symlinks from it on Linux (no per-mission copy). Do NOT pass
         # -plugin-dir — it disables cache-based installation and demands the provider already be in that dir.
-        rc, out, err = runner([binary, f"-chdir={tmp}", "init", "-backend=false", "-input=false"], tmp, env)
+        rc, out, err = runner([binary, f"-chdir={stack}", "init", "-backend=false", "-input=false"], tmp, env)
         if rc == 0:
-            rc, out, err = runner([binary, f"-chdir={tmp}", "providers", "schema", "-json"], tmp, env)
+            rc, out, err = runner([binary, f"-chdir={stack}", "providers", "schema", "-json"], tmp, env)
         if rc != 0:
             reason = f"schema extraction failed (exit {rc}): {(err or out).strip()[-300:]}"
             store.schema_put(provider, version, "NOT_RUN", reason=reason)

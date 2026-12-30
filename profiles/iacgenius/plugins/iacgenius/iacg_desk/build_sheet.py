@@ -69,8 +69,11 @@ def assemble(store: Store, mid: str) -> dict:
     return sheet
 
 
-def confirm(store: Store, mid: str, *, confirmed_by: str) -> dict:
+def confirm(store: Store, mid: str, *, confirmed_by: str, sheet_hash: str) -> dict:
     sheet = assemble(store, mid)
+    if sheet_hash != sheet["sheet_hash"]:
+        raise ValueError(f"sheet hash {sheet_hash!r} is not the current one ({sheet['sheet_hash']}); review the sheet again")
+    store.mission_dir(mid)  # fail before anything is recorded
     if not sheet["can_confirm"]:
         raise ValueError("cannot confirm: " + "; ".join(sheet["blockers"]))
     digest = _sha16(hash_inputs(sheet))

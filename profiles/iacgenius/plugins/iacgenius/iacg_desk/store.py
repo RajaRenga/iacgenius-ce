@@ -1,13 +1,21 @@
-"""SQLite mission store. Data dir: env IACG_HOME, default ./iacg-data."""
+"""SQLite mission store for one Hermes profile.
+
+The caller names both folders: `data_dir` holds the record, `work_dir` holds one directory per mission.
+There is no default, so the process's working directory is never used by accident.
+"""
 from __future__ import annotations
 
 import json
-import os
+import re
 import secrets
 import sqlite3
 from contextlib import closing
 from datetime import datetime, timezone
 from pathlib import Path
+
+from .snapshot import SnapshotError, real_dir
+
+MISSION_RE = re.compile(r"m_[0-9a-f]{12}")
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS missions(
@@ -49,17 +57,20 @@ def now() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
 
-def data_home() -> Path:
-    return Path(os.environ.get("IACG_HOME") or "./iacg-data").resolve()
-
-
 class Store:
-    def __init__(self, data_dir: str | Path | None = None):
-        self.data_dir = Path(data_dir).resolve() if data_dir else data_home()
-        self.data_dir.mkdir(parents=True, exist_ok=True)
+    def __init__(self, data_dir: str | Path, work_dir: str | Path):
+        if not str(data_dir) or not str(work_dir):
+            raise ValueError("the desk needs its data folder and its missions folder")
+        self.data_dir, self.work_dir = Path(data_dir).resolve(), Path(work_dir).resolve()
+        for folder in (self.data_dir, self.work_dir):
+            folder.mkdir(parents=True, exist_ok=True)
         self.db_path = self.data_dir / "iacg.sqlite3"
         with closing(self._conn()) as conn, conn:
             conn.executescript(SCHEMA)
+            # Records written before 0.3.0 name no snapshot, so they never satisfy the delivery gate.
+            for table in ("evidence", "acceptances"):
+                if "snapshot" not in {r["name"] for r in conn.execute(f"PRAGMA table_info({table})")}:
+                    conn.execute(f"ALTER TABLE {table} ADD COLUMN snapshot TEXT")
 
     def _conn(self) -> sqlite3.Connection:
         conn = sqlite3.connect(self.db_path)
@@ -76,16 +87,35 @@ class Store:
 
     # -- missions ------------------------------------------------------
     def new_mission(self, title: str, provider="aws", iac_tool="terraform", build_tier="minimal",
-                    tree=None, attempts_allowed=2) -> str:
+                    attempts_allowed=2) -> str:
         mid = "m_" + secrets.token_hex(6)
+        tree = self.work_dir / mid
+        tree.mkdir()
         ts = now()
         self._exec("INSERT INTO missions VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
-                   (mid, title, provider, iac_tool, build_tier, "intake", None, tree, 0, attempts_allowed, ts, ts))
+                   (mid, title, provider, iac_tool, build_tier, "intake", None, str(tree), 0, attempts_allowed, ts, ts))
         return mid
 
     def mission(self, mid: str) -> dict | None:
         rows = self._rows("SELECT * FROM missions WHERE id=?", (mid,))
         return rows[0] if rows else None
+
+    def mission_dir(self, mid: str) -> Path:
+        """The one directory of this mission: <work_dir>/<mission id>. Raises when it is missing or not that."""
+        mission = self.mission(mid)
+        if mission is None or not MISSION_RE.fullmatch(mid):
+            raise KeyError(f"unknown mission {mid}")
+        path = self.work_dir / mid
+        if mission["tree"] and Path(mission["tree"]) != path:
+            raise SnapshotError(f"mission {mid} was recorded in {mission['tree']}; move its files to {path}: "
+                                "a mission is only read from its own directory")
+        return real_dir(path)
+
+    def has_dir(self, mid: str) -> bool:
+        try:
+            return bool(self.mission_dir(mid))
+        except SnapshotError:
+            return False
 
     def missions(self) -> list[dict]:
         return self._rows("SELECT * FROM missions ORDER BY created_at")
@@ -109,12 +139,12 @@ class Store:
         return self._rows("SELECT * FROM ledger WHERE mission_id=? ORDER BY key", (mid,))
 
     # -- evidence ------------------------------------------------------
-    def evidence_add(self, mid: str, packet: dict) -> None:
+    def evidence_add(self, mid: str, packet: dict, snapshot: str | None = None) -> None:
         self._exec("INSERT INTO evidence (mission_id,attempt_number,check_name,tool,version,status,findings,"
-                   "not_run_reason,packet,created_at) VALUES (?,?,?,?,?,?,?,?,?,?)",
+                   "not_run_reason,packet,created_at,snapshot) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
                    (mid, packet["attempt_number"], packet["check"], packet["tool"]["name"], packet["tool"]["version"],
                     packet["status"], json.dumps(packet.get("findings", []), sort_keys=True),
-                    packet.get("not_run_reason"), json.dumps(packet, sort_keys=True), now()))
+                    packet.get("not_run_reason"), json.dumps(packet, sort_keys=True), now(), snapshot))
 
     def latest_evidence(self, mid: str) -> dict[str, dict]:
         """Latest evidence row per check (highest id wins)."""
@@ -125,9 +155,9 @@ class Store:
         return out
 
     # -- acceptances ---------------------------------------------------
-    def accept(self, mid, scope, by, reason) -> None:
-        self._exec("INSERT INTO acceptances (mission_id,scope,accepted_by,reason,created_at) VALUES (?,?,?,?,?)",
-                   (mid, scope, by, reason, now()))
+    def accept(self, mid, scope, by, reason, snapshot) -> None:
+        self._exec("INSERT INTO acceptances (mission_id,scope,accepted_by,reason,created_at,snapshot) VALUES (?,?,?,?,?,?)",
+                   (mid, scope, by, reason, now(), snapshot))
 
     def acceptances(self, mid) -> list[dict]:
         return self._rows("SELECT * FROM acceptances WHERE mission_id=? ORDER BY id", (mid,))

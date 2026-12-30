@@ -1,16 +1,16 @@
 """IaCGenius: one Hermes plugin with the mission tools, the board tab and the desk engine.
 
-- `iacg_desk/`: the deterministic engine (standard library only), run as a subprocess or as a service.
+- `iacg_desk/`: the deterministic engine (standard library only), run as a subprocess from this folder.
 - `dashboard/`: the IaC Board tab.
-- `iacg_mission` tool: structured access to the desk (socket first, CLI fallback). approve/confirm/deliver
-  are escalated to Hermes's human approval gate; model-supplied tree/out are confined to the work dir.
+- `iacg_mission` tool: structured access to the desk.
 - `iacg_templates` tool: read-only MCP grounding guidance — no template catalog ships.
 - pre_llm_call: surface the mission board summary the desk wrote (first turn).
-- pre_tool_call: HARD boundary — refuse `terraform apply`, `tofu apply` and cloud write commands, and
-  require a human approval for approve/confirm/deliver.
+- pre_tool_call: HARD boundary — refuse `terraform apply`, `tofu apply` and cloud write commands; ask a person
+  before project code is validated, and before confirm/approve/deliver of one exact sheet or snapshot.
 
-With no settings the plugin runs its own engine and keeps state in ~/.iacg and missions in ~/iacg-work.
-local.json (written by the EC2 install) or env IACG_SOCKET / IACG_HOME point it at a desk service instead.
+State and missions live in the active Hermes profile's plugin data folder, so profiles never share missions or
+remembered decisions. local.json, written by the full edition's installer, points one profile at a desk service
+instead; that service cannot confirm, approve or deliver.
 """
 from __future__ import annotations
 
@@ -27,19 +27,32 @@ TIMEOUT = 600
 SHELL_TOOLS = {"terminal", "shell", "bash", "exec", "execute", "execute_command", "run_command", "command"}
 
 
+class DeskError(OSError):
+    """The desk cannot be used from here; nothing was run."""
+
+
+def _profile() -> str:
+    from hermes_constants import get_hermes_home
+    home = get_hermes_home()
+    return home.name if home.parent.name == "profiles" else "default"
+
+
 def _settings() -> dict:
+    """Folders for the active profile. Raises DeskError instead of guessing."""
     try:
-        data = json.loads((HERE / "local.json").read_text(encoding="utf-8"))
-    except (FileNotFoundError, json.JSONDecodeError):
-        data = {}
-    home = os.environ.get("IACG_HOME") or data.get("home") or str(Path.home() / ".iacg")
-    return {
-        "python": os.environ.get("IACG_PYTHON") or data.get("python") or sys.executable,
-        "src": os.environ.get("IACG_SRC") or data.get("src") or str(HERE),
-        "home": home,
-        "socket": os.environ.get("IACG_SOCKET") or data.get("socket") or "",
-        "work": os.environ.get("IACG_WORK") or data.get("work") or str(Path(home).parent / "iacg-work"),
-    }
+        text = (HERE / "local.json").read_text(encoding="utf-8")
+    except FileNotFoundError:
+        from plugins.plugin_storage import plugin_data_dir
+        base = plugin_data_dir("iacgenius").resolve()  # follows the active profile on every call
+        return {"home": str(base / "state"), "work": str(base / "missions"), "socket": "", "profile": _profile()}
+    try:
+        data = json.loads(text)
+        settings = {key: data[key] for key in ("home", "work", "socket", "profile")}
+    except (ValueError, KeyError, TypeError) as exc:
+        raise DeskError(f"local.json is not usable ({exc!r}); reinstall the edition that wrote it") from None
+    if settings["profile"] != _profile():
+        raise DeskError(f"this desk service belongs to profile {settings['profile']!r}, not {_profile()!r}")
+    return settings
 
 
 def _github_token() -> str | None:
@@ -53,18 +66,13 @@ def _github_token() -> str | None:
 
 
 def _child_env(action: str | None = None) -> dict:
-    """Allowlisted environment for the CLI fallback — never dict(os.environ), which would forward
+    """Allowlisted environment for the engine — never dict(os.environ), which would forward
     every Hermes provider key to the desk and on to terraform/tflint/checkov (rule 11). The delivery
     token is added only for the deliver call, and the desk's tool_env() keeps it out of the tools."""
-    s = _settings()
     keep = ("PATH", "HOME", "LANG", "LC_ALL", "USER", "LOGNAME", "SHELL", "TERM",
             "SYSTEMROOT", "WINDIR", "TEMP", "TMP",
-            "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "SSL_CERT_FILE", "SSL_CERT_DIR", "TF_PLUGIN_CACHE_DIR")
+            "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "SSL_CERT_FILE", "SSL_CERT_DIR")
     env = {k: os.environ[k] for k in keep if k in os.environ}
-    env["IACG_HOME"] = s["home"]
-    env["PYTHONIOENCODING"] = "utf-8"
-    env["PYTHONPATH"] = s["src"]  # only the engine: Hermes's own packages stay out of it
-    env["PYTHONDONTWRITEBYTECODE"] = "1"  # keep the installed plugin tree as reviewed
     if action == "deliver":
         token = _github_token()
         if token:
@@ -72,29 +80,11 @@ def _child_env(action: str | None = None) -> dict:
     return env
 
 
-def _confine(path_str) -> str | None:
-    """Resolve a model-supplied path and require it under the desk work dir (rule 13). Returns the
-    resolved path, or None if it escapes the work dir (the caller must reject it)."""
-    work = Path(_settings()["work"]).expanduser().resolve()
-    p = Path(str(path_str)).expanduser().resolve()
-    return str(p) if p.is_relative_to(work) else None
-
-
-def _confine_or_error(p: dict, key: str):
-    """(confined_value, None) for an absent/valid path, or (None, error) when it escapes the work dir."""
-    if not p.get(key):
-        return None, None
-    v = _confine(p[key])
-    if v is None:
-        return None, f"{key} must sit under the desk work dir ({_settings()['work']}); got {p[key]!r}"
-    return v, None
-
-
-def _socket_call(path: str, args: list, timeout: float) -> dict:
+def _socket_call(path: str, profile: str, args: list, timeout: float) -> dict:
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as conn:
         conn.settimeout(timeout)
         conn.connect(path)
-        conn.sendall(json.dumps({"args": args}).encode() + b"\n")
+        conn.sendall(json.dumps({"profile": profile, "args": args}).encode() + b"\n")
         chunks = []
         while True:
             chunk = conn.recv(65536)
@@ -109,22 +99,23 @@ def desk_call(args: list, timeout: int = TIMEOUT) -> tuple[int, str, str]:
     Raises OSError / ValueError / subprocess.TimeoutExpired when it cannot be reached."""
     s = _settings()
     if s["socket"]:
-        reply = _socket_call(s["socket"], args, timeout + 60)
+        reply = _socket_call(s["socket"], s["profile"], args, timeout)
         return reply.get("rc", 1), (reply.get("stdout") or "").strip(), (reply.get("stderr") or "").strip()
-    proc = subprocess.run([s["python"], "-m", "iacg_desk", *args], capture_output=True, text=True,
+    # -I and the script's own path: neither the current directory nor PYTHONPATH can supply another engine.
+    command = [sys.executable, "-I", "-B", "-X", "utf8", str(HERE / "iacg_desk" / "__main__.py"),
+               "--home", s["home"], "--work", s["work"], *args]
+    proc = subprocess.run(command, cwd=str(HERE), stdin=subprocess.DEVNULL, capture_output=True, text=True,
                           encoding="utf-8", errors="replace", timeout=timeout, env=_child_env(args[0] if args else None))
     return proc.returncode, (proc.stdout or "").strip(), (proc.stderr or "").strip()
 
 
 def _run(args: list, timeout: int = TIMEOUT) -> str:
-    s = _settings()
     try:
         rc, out, err = desk_call(args, timeout)
     except subprocess.TimeoutExpired:
         return f"iacg {args[0]} timed out after {timeout}s"
     except (OSError, ValueError) as exc:
-        where = f"service unavailable at {s['socket']}" if s["socket"] else f"could not start ({s['python']})"
-        return f"iacg desk {where}: {exc}"
+        return f"iacg desk unavailable: {exc}"
     if rc != 0:
         return f"iacg {args[0]} failed (exit {rc}): {err[-1500:] or out[-1500:]}"
     return out or "(no output)"
@@ -134,7 +125,8 @@ def _run(args: list, timeout: int = TIMEOUT) -> str:
 
 ACTIONS = ("create", "resolve", "answer", "skip", "sheet", "confirm",
            "status", "pickup", "validate", "approve", "deliver", "package", "onboard", "board",
-           "schema", "brief", "rules-check", "remember", "knowledge", "forget")
+           "schema", "brief", "rules-check", "remember", "knowledge", "forget", "review")
+SERVICE_REFUSES = {"confirm", "approve", "deliver"}
 
 
 def handle_mission(params: dict, **_kwargs) -> str:
@@ -142,25 +134,20 @@ def handle_mission(params: dict, **_kwargs) -> str:
     action = p.get("action")
     if action not in ACTIONS:
         return f"Unknown action {action!r}. Use one of: {', '.join(ACTIONS)}"
+    if p.get("tree") or p.get("out"):
+        return "tree and out are not accepted: each mission has one fixed directory (see create or pickup)"
     if action == "create":
         if not p.get("title"):
             return "create needs title (the user's request in a few words)"
         args = ["create", p["title"], "--provider", p.get("provider", "aws"),
                 "--iac-tool", p.get("iac_tool", "terraform"), "--build-tier", p.get("build_tier", "minimal")]
-        tree, err = _confine_or_error(p, "tree")
-        if err:
-            return err
-        if tree:
-            args += ["--tree", tree]
         if p.get("requirement"):
             args += ["--requirement", str(p["requirement"])]
         for key, value in (p.get("stated") or {}).items():
             args += ["--set", f"{key}={value}"]
         for key in p.get("must_ask") or []:
             args += ["--must-ask", str(key)]
-        out = _run(args)
-        found = re.search(r'"mission_id": "(m_[0-9a-f]+)"', out)
-        return out + (f"\nWrite this mission's .tf files in {Path(_settings()['work']) / found.group(1)}" if found and not tree else "")
+        return _run(args) + "\nWrite this mission's .tf files in the tree directory above, and nowhere else."
     if action == "onboard":
         return _run(["onboard"] + (["--confirm", "--by", str(p["by"])] if p.get("confirm") and p.get("by") else []),
                     timeout=1800)
@@ -209,40 +196,33 @@ def handle_mission(params: dict, **_kwargs) -> str:
         for key, value in (p.get("answers") or {}).items():
             args += ["--answer", f"{key}={value}"]
         return _run(args)
-    if action == "sheet":
-        return _run(["sheet", mid])
+    if action in ("sheet", "review"):
+        return _run([action, mid])
     if action == "confirm":
         if not p.get("by"):
             return "confirm needs by: the human's name — the agent never confirms for them"
-        return _run(["confirm", mid, "--by", str(p["by"])])
+        return _run(["confirm", mid, "--by", str(p["by"]), "--sheet-hash", str(p.get("sheet_hash", ""))])
     if action == "brief":
         return _run(["brief", mid] + (["--json"] if p.get("json") else []))
     if action == "rules-check":
-        tree, err = _confine_or_error(p, "tree")
-        if err:
-            return err
-        return _run(["rules-check", mid] + (["--tree", tree] if tree else []))
+        return _run(["rules-check", mid])
     if action == "validate":
-        tree, err = _confine_or_error(p, "tree")
-        if err:
-            return err
-        return _run(["validate", mid] + (["--tree", tree] if tree else []), timeout=1200)
+        return _run(["validate", mid], timeout=1200)
     if action == "approve":
         if not p.get("by"):
             return "approve needs by: the human's name, in their words — the agent never approves for them"
-        args = ["approve", mid, "--by", str(p["by"]), "--reason", str(p.get("reason", "accepted by human"))]
+        args = ["approve", mid, "--by", str(p["by"]), "--reason", str(p.get("reason", "accepted by human")),
+                "--snapshot", str(p.get("snapshot", ""))]
         if p.get("finding"):
             args += ["--finding", str(p["finding"])]
         return _run(args)
     if action == "deliver":
         if not p.get("repo"):
             return "deliver needs repo (owner/name); the desk holds the token, gates first, reads the commit back"
-        return _run(["deliver", mid, "--repo", str(p["repo"]), "--base", str(p.get("base", "main"))], timeout=900)
+        return _run(["deliver", mid, "--repo", str(p["repo"]), "--base", str(p.get("base", "main")),
+                     "--snapshot", str(p.get("snapshot", ""))], timeout=900)
     if action == "package":
-        out, err = _confine_or_error(p, "out")
-        if err:
-            return err
-        return _run(["package", mid] + (["--out", out] if out else []), timeout=300)
+        return _run(["package", mid], timeout=300)
     return f"unhandled action {action}"
 
 
@@ -255,17 +235,19 @@ MISSION_SCHEMA = {
         "costly/irreversible unknowns become MUST_ASK, each with a disclosed fallback); answer = answer one "
         "MUST_ASK key; skip = fold remaining MUST_ASK to their disclosed defaults (answers optional); sheet = "
         "the review-only build-sheet preview (scope finalize); confirm = freeze ONE hash of the agreed choices "
-        "(needs by: the human's name; generation runs only on the frozen revision). status = mission, "
+        "(needs by: the human's name, and sheet_hash from sheet; generation runs only on the frozen revision). status = mission, "
         "evidence and delivery gate. pickup = ONE complete packet to resume/finish a mission (state, tree-exists flag, "
         "ledger, evidence/findings, repair budget, gate, exact next step) — use it FIRST when continuing a mission so "
         "you never hunt for files; if the tree is gone it says so and points to regeneration. validate = run terraform fmt/init/validate, tflint, checkov and the secret scan "
-        "over the mission tree; missing tools are NOT_RUN, never PASS. approve = record a NAMED human acceptance "
-        "(delivery approval, or one soft finding by id) — only when the user explicitly said so. deliver = GitHub PR "
-        "whose body is the ledger, VERIFIED only after read-back; needs the gates and a human approval. "
-        "approve/confirm/deliver each raise Hermes's human approval prompt — a person must grant them; the "
-        "agent cannot self-approve. tree/out paths are confined to the desk work dir. package = sync "
-        "the work/ provenance folder (finalized decisions + who did what) and zip the whole mission folder to "
-        "<workspace>/<mission_id>.zip for a single Files-tab download; the .tf stack stays at the folder root. "
+        "over a private copy of the mission's files; missing tools are NOT_RUN, never PASS. Only HashiCorp providers at the "
+        "agreed version and local modules run. The mission directory accepts Terraform and text files only: no links, "
+        "binaries or dotfiles. review = the exact files, their snapshot digest and the gate. approve = record a NAMED human acceptance "
+        "(delivery approval, or one soft finding by id) of one snapshot digest from review — only when the user "
+        "explicitly said so; any file change voids it. deliver = GitHub PR "
+        "with exactly the approved snapshot; VERIFIED only after GitHub confirms the PR and every file reads back. "
+        "validate/confirm/approve/deliver raise Hermes's human approval prompt — a person must grant them; the "
+        "agent cannot self-approve. package = write the work/ records (finalized decisions + who did what) and zip "
+        "them with the stack to <mission directory>/work/<mission_id>.zip for a single download. "
         "KNOWLEDGE (declare once, reuse across missions): remember = store a durable profile fact (needs key, value, by; "
         "e.g. key=region value=us-east-1) so later missions resolve it without re-asking; knowledge = list the remembered "
         "facts; forget = drop one. Confirming a mission also auto-remembers its org-level facts (region, naming prefix, "
@@ -285,7 +267,8 @@ MISSION_SCHEMA = {
             "provider": {"type": "string", "enum": ["aws", "azure", "gcp"]},
             "iac_tool": {"type": "string", "enum": ["terraform", "opentofu"]},
             "build_tier": {"type": "string", "enum": ["minimal", "standard", "enterprise"]},
-            "tree": {"type": "string", "description": "mission tree with the generated .tf files"},
+            "snapshot": {"type": "string", "description": "approve/deliver: digest of the reviewed files, from review"},
+            "sheet_hash": {"type": "string", "description": "confirm: hash of the reviewed sheet, from sheet"},
             "version": {"type": "string", "description": "schema: provider version, e.g. 6.58.0"},
             "resource": {"type": "array", "items": {"type": "string"},
                          "description": "schema: resource types to excerpt, e.g. aws_vpc, aws_s3_bucket"},
@@ -304,7 +287,6 @@ MISSION_SCHEMA = {
             "reason": {"type": "string", "description": "the human's reason, in their words"},
             "repo": {"type": "string", "description": "deliver: owner/name"},
             "base": {"type": "string", "description": "deliver: PR base branch (default main)"},
-            "out": {"type": "string", "description": "package: zip output path (default <workspace>/<mission_id>.zip)"},
             "confirm": {"type": "boolean", "description": "onboard: the user confirmed the baseline"},
         },
         "required": ["action"],
@@ -392,19 +374,62 @@ def refused_command(command: str) -> str | None:
     return None
 
 
-_HUMAN_GATE_ACTIONS = {"approve", "confirm", "deliver"}
+_HUMAN_GATE_ACTIONS = {"validate", "approve", "confirm", "deliver"}
+
+
+def _block(message: str) -> dict:
+    return {"action": "block", "message": f"REFUSED by iacgenius: {message}"}
+
+
+def _human_gate(args: dict) -> dict:
+    """Ask a person about one exact thing. The rule key names it, so an "always" answer covers nothing else."""
+    act, mid = args["action"], str(args.get("mission_id") or "")
+    try:
+        if act in SERVICE_REFUSES and _settings()["socket"]:
+            return _block(f"{act} is not available through the desk service. An operator runs it on the host "
+                          "(see the edition's README), or package the mission for review.")
+        rc, out, err = desk_call(["review", mid], 20)  # inside the 30 s Hermes gives a hook
+        if rc != 0:
+            return _block(err[-500:] or out[-500:])
+        seen = json.loads(out)
+    except (OSError, ValueError, subprocess.SubprocessError) as exc:
+        return _block(f"the desk could not show what {act} covers: {exc}")
+    what = f"mission {mid} ({seen['title'][:80]})"
+    digest, files = seen["snapshot"], seen["files"]
+    names = ", ".join(f["path"] for f in files[:20]) + (f" and {len(files) - 20} more" if len(files) > 20 else "")
+    if act == "confirm":
+        if args.get("sheet_hash") != seen["sheet_hash"]:
+            return _block(f"confirm needs sheet_hash={seen['sheet_hash']} (the current sheet); show it to the user first.")
+        choices = "; ".join(f"{k}={v}" for k, v in seen["decisions"].items())[:1500]
+        key, ask = seen["sheet_hash"], f"freeze the scope of {what} as {args.get('by')!r}: {choices}"
+    elif not digest:
+        return _block("; ".join(seen["gate"]["reasons"])[:800])
+    elif act == "validate":
+        # One answer per mission: every later run is held to the same provider list and local modules.
+        key, ask = "project", (f"run terraform/tofu, tflint and checkov on {what}. This downloads and runs the HashiCorp "
+                               f"providers its code selects, in a private copy, without credentials. Files: {names}")
+    else:
+        if args.get("snapshot") != digest:
+            return _block(f"{act} needs snapshot={digest} (the current files); show the user what changed first.")
+        target = f" finding {args['finding']}" if act == "approve" and args.get("finding") else ""
+        if act == "deliver":
+            target = f" to {args.get('repo')} (base {args.get('base', 'main')}) as a pull request"
+        key = f"{digest}:{target.strip()}"
+        ask = f"{act}{target} for {what} by {args.get('by') or seen['gate']['approved_by']!r}. Snapshot {digest[:16]}, files: {names}"
+    # Titles and names come from the model: keep them on one line and free of control characters.
+    ask = "".join(c if c.isprintable() else " " for c in ask)
+    return {"action": "approve", "message": f"IaCGenius: {ask}", "rule_key": f"iacgenius:{act}:{mid}:{key}"}
 
 
 def on_pre_tool_call(tool_name: str = "", args: dict | None = None, **_kwargs):
     args = args or {}
-    # approve / confirm / deliver are human decisions: escalate to Hermes's approval gate so a person
-    # must grant them (rule 12). The model may request, never self-approve; denial/timeout fails closed.
-    if tool_name == "iacg_mission" and args.get("action") in _HUMAN_GATE_ACTIONS:
-        act = args["action"]
-        return {"action": "approve",
-                "message": f"IaCGenius '{act}' is a human decision (acceptance / scope freeze / delivery). "
-                           "A person must approve it; the agent cannot grant it for them.",
-                "rule_key": f"iacgenius:{act}"}
+    # These are human decisions: escalate to Hermes's approval gate so a person must grant them (rule 12).
+    # The model may request, never self-approve; denial/timeout fails closed.
+    if tool_name == "iacg_mission" and args.get("action") in _HUMAN_GATE_ACTIONS and args.get("mission_id"):
+        try:
+            return _human_gate(args)
+        except Exception as exc:  # no question asked means no permission given
+            return _block(f"the approval question could not be prepared ({type(exc).__name__})")
     command = args.get("command") or args.get("cmd") or ""
     if tool_name in SHELL_TOOLS or command:
         reason = refused_command(str(command))

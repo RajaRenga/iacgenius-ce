@@ -2,15 +2,17 @@ import json
 import zipfile
 from pathlib import Path
 
+import pytest
+
 from iacg_desk import build_sheet, resolver, versions, workspace
 
 
 def _confirmed_mission(store, mid, tree):
-    store.update_mission(mid, tree=str(tree))
     resolver.resolve(store, mid, stated={"environment": "prod"}, ask=False)
     versions.pin(store, mid)
     (tree / "main.tf").write_text('resource "aws_s3_bucket" "b" {\n  bucket = "demo"\n}\n', encoding="utf-8")
-    return build_sheet.confirm(store, mid, confirmed_by="tester")
+    return build_sheet.confirm(store, mid, confirmed_by="tester",
+                               sheet_hash=build_sheet.assemble(store, mid)["sheet_hash"])
 
 
 def test_sync_writes_provenance_folder(store, mid, tree):
@@ -20,7 +22,7 @@ def test_sync_writes_provenance_folder(store, mid, tree):
     assert (work / "ledger.json").is_file()
     sheet = json.loads((work / "build-sheet.json").read_text(encoding="utf-8"))
     assert sheet["confirmed_by"] == "tester" and sheet["status"] == "confirmed"
-    assert (tree / "README.md").is_file()
+    assert (work / "README.md").is_file() and not (tree / "README.md").exists()
     manifest = json.loads((work / "manifest.json").read_text(encoding="utf-8"))
     assert manifest["mission_id"] == mid and manifest["target_locked"] is True
     assert "work/ledger.json" in result["files"]
@@ -38,14 +40,20 @@ def test_package_zips_whole_folder_minus_providers(store, mid, tree):
     assert f"{mid}/main.tf" in names
     assert f"{mid}/work/ledger.json" in names
     assert f"{mid}/work/build-sheet.json" in names
-    assert f"{mid}/README.md" in names
+    assert f"{mid}/work/README.md" in names
     assert not any(".terraform" in n for n in names)  # provider binaries excluded from the download
     assert result["bytes"] > 0
 
 
-def test_package_without_tree_raises(store, mid):
-    try:
+def test_package_without_files_raises(store, mid):
+    with pytest.raises(ValueError, match="no files"):
         workspace.package(store, mid)
-        raise AssertionError("package ran without a generated tree")
-    except ValueError as exc:
-        assert "tree" in str(exc)
+
+
+def test_confirm_freezes_only_the_sheet_that_was_shown(store, mid, tree):
+    resolver.resolve(store, mid, stated={"environment": "prod"}, ask=False)
+    shown = build_sheet.assemble(store, mid)["sheet_hash"]
+    resolver.resolve(store, mid, stated={"environment": "dev"}, ask=False)
+    with pytest.raises(ValueError, match="not the current"):
+        build_sheet.confirm(store, mid, confirmed_by="tester", sheet_hash=shown)
+    assert store.sheet_get(mid) is None

@@ -18,7 +18,7 @@ code they can explore it?" This skill surfaces the actual generated .tf files fo
 
 ## What to do
 
-1. `iacg_mission action=status mission_id=<id>` — read the mission's `tree` path (e.g. /data/iacg/e2e-mission).
+1. `iacg_mission action=status mission_id=<id>` — read the mission's `tree` path (e.g. /data/iacg-work/m_abc123).
 2. List the `.tf` files in that tree (search_files or a directory listing via the file toolset).
 3. Read each `.tf` file (read_file) and show its full content, labelled by filename, in a fenced hcl block.
    Order: versions.tf, providers.tf, variables.tf, main.tf, outputs.tf, then any others.

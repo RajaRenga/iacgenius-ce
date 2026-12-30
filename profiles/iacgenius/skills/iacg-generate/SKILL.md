@@ -26,11 +26,13 @@ Also ground every resource argument on the pinned binary schema (`iacg_desk sche
 
 ## Where to write the code
 
-Write the generated .tf files into the mission's WRITABLE workspace tree: `/data/iacg-work/<mission_id>/`
-(the mission `tree` field). NEVER write into `/data/iacg/...` — that is the desk's read-only state and
-writes there fail with "Read-only file system". If the mission has no tree yet, create
-`/data/iacg-work/<mission_id>/` and use it. Validate with
-`iacg_mission action=validate mission_id=<id> tree=/data/iacg-work/<mission_id>`.
+Write the generated .tf files into the mission's own directory: the `tree` that `create`, `status` and `pickup` report.
+It is fixed; nothing else is read. NEVER write into the desk's state folder. Validate with
+`iacg_mission action=validate mission_id=<id>`.
+
+Only Terraform and plain text files are accepted there: no links, binaries, dotfiles (`.tflint.hcl`, `.checkov.yaml`,
+`.terraform-version`) or state files. `work/` belongs to the desk. Modules must be local directories (`./modules/x`), and
+only HashiCorp providers at the pinned version run; remote modules are not downloaded.
 
 ## Rules
 
@@ -119,7 +121,8 @@ not ask for — an unrequested resource is unrequested cost and attack surface.
   delegation below the AWS default to silence the scanner.
 - Checkov findings that conflict with a frozen ledger value (e.g. retention 30d vs CKV_AWS_338's 365d) are
   human decisions: accept the ledger value or revise+re-confirm the sheet. Never silently change a settled value.
-- `approve` needs the human's name in their own words. A timed-out clarify leaves findings UNACCEPTED —
+- `approve` and `deliver` need `snapshot`, the digest that `review` returns for the current files. Any edit voids the
+  evidence and the approval: validate and ask again. `approve` needs the human's name in their own words. A timed-out clarify leaves findings UNACCEPTED —
   never record an acceptance under a name inferred from another mission; stop and report the open decisions.
 
 ## Never

@@ -22,6 +22,7 @@
       "minItems": 1,
       "items": { "$ref": "common.schema.json#/$defs/ArtifactRef" }
     },
+    "snapshot_sha256": { "type": "string", "pattern": "^[a-f0-9]{64}$", "description": "Digest of the approved file set." },
     "commit_sha": { "type": "string", "pattern": "^[a-f0-9]{40}$" },
     "pr_url": { "type": "string", "format": "uri" },
     "read_back_verified": { "type": "boolean" },

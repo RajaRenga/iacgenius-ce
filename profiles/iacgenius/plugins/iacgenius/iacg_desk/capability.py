@@ -15,7 +15,6 @@ from __future__ import annotations
 
 import json
 import re
-from pathlib import Path
 
 from . import knowledge, ledger
 
@@ -209,14 +208,12 @@ def _resources(hcl: str) -> dict[str, list[str]]:
     return out
 
 
-def check(tree: str | Path, provider: str, tier: str) -> list[dict]:
+def check(hcl: str, provider: str, tier: str) -> list[dict]:
     """Run the machine-checkable detectors over the generated HCL. Deterministic, no LLM.
 
     Returns one finding per violated rule (id, severity, message). Rules with no detector are
     left to validate/checkov and are not guessed here.
     """
-    tree = Path(tree)
-    hcl = "\n".join(p.read_text(encoding="utf-8") for p in sorted(tree.glob("*.tf")))
     resources = _resources(hcl)
     findings = []
     for r in select_rules(provider, tier):

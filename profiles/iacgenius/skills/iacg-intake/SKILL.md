@@ -105,9 +105,12 @@ will be built**. If `can_confirm` is false, a question is still open — go back
 ## Step 5 — freeze only on the user's explicit confirm
 
 Ask: "Confirm this scope and generate? (Confirm / Revise)". **Only when the user explicitly confirms**,
-call `iacg_mission action=confirm mission_id=<id> by="<the user's name>"`. This freezes ONE hash of the
+call `iacg_mission action=confirm mission_id=<id> by="<the user's name>" sheet_hash=<sheet_hash from sheet>`. This freezes ONE hash of the
 agreed choices (`revision_id`). The frozen `build-sheet.json` handoff is what generation reads. If the
 user wants changes, revise (answer/re-resolve) and show a new preview — never confirm for them.
+
+If the desk answers that `confirm` is not available through the desk service, an operator records it on the host. Say so,
+and continue with generation only if the user agrees to the scope shown; report the sheet as not yet confirmed.
 
 ## Handoff
 

@@ -35,16 +35,15 @@ def test_summary_renders_decisions_and_posture(store, mid):
     assert "storage:" in text
 
 
-def test_check_flags_bare_bucket(tmp_path):
-    (tmp_path / "main.tf").write_text('resource "aws_s3_bucket" "b" {\n  bucket = "demo"\n}\n', encoding="utf-8")
-    findings = capability.check(tmp_path, "aws", "minimal")
+def test_check_flags_bare_bucket():
+    findings = capability.check('resource "aws_s3_bucket" "b" {\n  bucket = "demo"\n}\n', "aws", "minimal")
     ids = {f["id"] for f in findings}
     assert {"aws.storage.public-access-block", "aws.storage.bucket-versioning",
             "aws.storage.bucket-encryption"} <= ids
 
 
-def test_check_passes_secure_bucket(tmp_path):
-    (tmp_path / "main.tf").write_text(
+def test_check_passes_secure_bucket():
+    hcl = (
         'resource "aws_s3_bucket" "b" {\n  bucket = "demo"\n}\n'
         'resource "aws_s3_bucket_public_access_block" "b" {\n  bucket = aws_s3_bucket.b.id\n'
         '  block_public_acls = true\n  block_public_policy = true\n'
@@ -52,9 +51,8 @@ def test_check_passes_secure_bucket(tmp_path):
         'resource "aws_s3_bucket_versioning" "b" {\n  bucket = aws_s3_bucket.b.id\n'
         '  versioning_configuration {\n    status = "Enabled"\n  }\n}\n'
         'resource "aws_s3_bucket_server_side_encryption_configuration" "b" {\n  bucket = aws_s3_bucket.b.id\n'
-        '  rule {\n    apply_server_side_encryption_by_default {\n      sse_algorithm = "aws:kms"\n    }\n  }\n}\n',
-        encoding="utf-8")
-    findings = capability.check(tmp_path, "aws", "minimal")
+        '  rule {\n    apply_server_side_encryption_by_default {\n      sse_algorithm = "aws:kms"\n    }\n  }\n}\n')
+    findings = capability.check(hcl, "aws", "minimal")
     assert not any(f["id"].startswith("aws.storage.") for f in findings)
 
 

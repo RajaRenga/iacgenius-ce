@@ -31,7 +31,8 @@ Read the packet and act on `next_step`. That is the whole flow.
 - **`tree_exists: true`** — the code is on disk. Use `next_step`:
   - correctness gate failed → read the failing check's findings, repair within budget, re-validate;
   - valid but soft findings open → review each, accept by name with a reason or fix, then approve;
-  - gate allowed → get a named delivery approval, then deliver a PR or package a ZIP.
+  - gate allowed → deliver a PR (with the `snapshot` from `review`) or package a ZIP. If approve or deliver is not
+    available through the desk service, tell the user an operator does it on the host, and offer the ZIP.
 - **`tree_exists: false`** — the tree is gone. **Do not search for it.** The frozen ledger and build
   sheet survive in the desk. Tell the user plainly the code was lost, and offer to **regenerate from the
   frozen scope** (`brief` → generate → `validate`). Only regenerate on the user's go-ahead.

@@ -7,7 +7,6 @@ from __future__ import annotations
 
 import html
 import json
-from pathlib import Path
 
 from . import gates, ledger, repair
 from .store import now
@@ -33,8 +32,7 @@ def snapshot(store) -> dict:
     for m in store.missions():
         mid = m["id"]
         # Filesystem is the truth: a mission whose tree is gone is forgotten, not shown as a stale record.
-        tree = m.get("tree")
-        if not (tree and Path(tree).is_dir()):
+        if not store.has_dir(mid):
             continue
         evidence = [{"check": r["check_name"], "tool": r["tool"], "version": r["version"], "status": r["status"],
                      "findings": r["findings"], "not_run_reason": r["not_run_reason"],
@@ -54,7 +52,7 @@ def snapshot(store) -> dict:
                             "needs_human" if m["state"] == "needs_human" else
                             "blocked" if not gate["allowed"] else "deliverable"),
             "gate_reasons": gate["reasons"],
-            "next_owner": _next_owner(m, questions, [a for a in acceptances if a["scope"] == gates.DELIVERY_SCOPE]),
+            "next_owner": _next_owner(m, questions, gate.get("approved_by")),
             "receipts": [{"status": r["status"]} for r in store.receipts(mid)],
         })
     return {"generated_at": now(), "repair_budget_default": repair.budget(), "missions": missions}
@@ -171,13 +169,12 @@ def _meter(spent, allowed) -> str:
 
 def _guidance(m) -> str:
     """Plain-language readiness + the concrete next step, so a card is self-explanatory."""
-    ev = {e["check"]: e["status"] for e in m["evidence"]}
-    hard_ok = ev.get("validate") == "PASS" and ev.get("secret_scan") == "PASS"
+    hard_ok = not any(r.startswith("hard gate") for r in m["gate_reasons"])
     if hard_ok:
         readiness = ("Code is valid — terraform validate and the secret scan passed. "
                      "Anything still open is a decision for you, not a bug.")
     else:
-        readiness = "A correctness gate has not passed yet — this needs repair before it can be delivered."
+        readiness = "A correctness gate has not passed on the current files — validate or repair before delivery."
     disp, mid, owner = m["disposition"], m["id"], m["next_owner"]
     if disp == "delivered":
         step = "Delivered and read back verified. Nothing more to do."

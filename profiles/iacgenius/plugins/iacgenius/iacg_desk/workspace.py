@@ -1,40 +1,28 @@
-"""One session <-> one folder. The mission workspace is the durable handoff a person can keep.
+"""One session <-> one folder. The mission directory is the durable handoff a person can keep.
 
-Layout of /data/iacg-work/<mission_id>/:
-  *.tf, assumptions.md   the deliverable stack — explore main.tf, outputs.tf, variables.tf
-  README.md              what this mission is, the locked target, how to resume
-  work/                  what was FINALIZED and WHO did what (read-only provenance):
+Layout of <missions folder>/<mission_id>/, the only place the desk writes for a mission:
+  *.tf, assumptions.md   the stack: the files that are checked, approved and delivered
+  work/                  written by the desk, never part of the stack or the pull request:
+    README.md            what this mission is, the locked target, how to resume
     ledger.json          every decision: value, origin (STATED/SOURCE/MUST_ASK), source, rationale
     build-sheet.json     the frozen scope + hash + who confirmed it
-    evidence.json        validation results (tool + version + status + findings)
-    acceptances.json     named human acceptances (who accepted what, why)
+    evidence.json        validation results (tool + version + status + findings + snapshot)
+    acceptances.json     named human acceptances (who accepted what, why, for which snapshot)
     repairs.json         bounded repair attempts
-    manifest.json        session<->folder map + revision + resume hint
-
-`package` syncs work/ from the live store and zips the whole folder (minus provider binaries) to
-<data>/<mission_id>.zip, which the dashboard Files tab offers as a single download.
+    manifest.json        file list with hashes + revision + resume hint
+    <mission_id>.zip     `package`: the stack plus the records above, for a single download
 """
 from __future__ import annotations
 
+import io
 import json
 import zipfile
-from pathlib import Path
 
-from . import catalogue, ledger, versions
+from . import gates, ledger, snapshot
 from .store import Store, now
 
-EXCLUDE_DIRS = {".terraform", ".git", "__pycache__"}
 
-
-def mission_tree(store: Store, mid: str) -> Path | None:
-    mission = store.mission(mid)
-    if mission is None:
-        raise KeyError(f"unknown mission {mid}")
-    tree = mission.get("tree")
-    return Path(tree) if tree else None
-
-
-def _manifest(store: Store, mid: str) -> dict:
+def _manifest(store: Store, mid: str, snap) -> dict:
     mission = store.mission(mid)
     sheet = store.sheet_get(mid) or {}
     return {
@@ -52,6 +40,8 @@ def _manifest(store: Store, mid: str) -> dict:
         "created_at": mission["created_at"],
         "updated_at": mission["updated_at"],
         "generated_at": now(),
+        "snapshot": snap.digest if snap else None,
+        "files": snap.listing() if snap else [],
         "layout": {"stack": "*.tf + assumptions.md at the folder root",
                    "work": "work/ — finalized decisions + who-did-what provenance (read-only)"},
         "resume": ("Read work/ledger.json + work/build-sheet.json to recover what was finalized and who "
@@ -75,7 +65,7 @@ mission, not an edit. State: **{m['state']}**. Revision: `{rev}`{by}.
 - `*.tf` — the generated stack. Start with `main.tf`; `outputs.tf` exports the values other stacks
   chain to; `variables.tf` holds the inputs (secrets are `sensitive`, `default = null`).
 - `assumptions.md` — assumptions and open items that would change the design.
-- `work/` — **what was finalized and who did what** (read-only provenance, kept separate from the code):
+- `work/` — **what was finalized and who did what** (written by the desk, kept separate from the code):
   - `ledger.json` — every decision with its origin: `STATED` (you said it), `SOURCE` (a disclosed
     platform default), or `MUST_ASK` (costly/irreversible, asked), plus the source and rationale.
   - `build-sheet.json` — the frozen scope, its one hash, and who confirmed it.
@@ -86,7 +76,7 @@ mission, not an edit. State: **{m['state']}**. Revision: `{rev}`{by}.
 
 ## Download
 
-The whole folder is packaged as `{mid}.zip` (dashboard Files tab). Unzip it and explore offline.
+`package` writes the stack and these records to `work/{mid}.zip`. Unzip it and explore offline.
 
 ## Resume or adjust next time
 
@@ -100,48 +90,43 @@ validated, never applied — a person applies it elsewhere.
 """
 
 
-def sync(store: Store, mid: str) -> dict | None:
-    """Write the work/ provenance folder + README + manifest from the live store. No-op without a tree."""
-    tree = mission_tree(store, mid)
-    if tree is None:
-        return None
-    tree.mkdir(parents=True, exist_ok=True)
-    work = tree / "work"
-    work.mkdir(parents=True, exist_ok=True)
-    manifest = _manifest(store, mid)
-    evidence = {check: {k: row[k] for k in ("tool", "version", "status", "findings", "not_run_reason") if k in row}
+def _records(store: Store, mid: str, snap) -> dict[str, bytes]:
+    manifest = _manifest(store, mid, snap)
+    evidence = {check: {k: row[k] for k in ("tool", "version", "status", "findings", "not_run_reason", "snapshot") if k in row}
                 for check, row in store.latest_evidence(mid).items()}
     files = {
-        work / "ledger.json": ledger.sorted_json(store, mid),
-        work / "build-sheet.json": json.dumps(store.sheet_get(mid) or {"status": "unconfirmed"}, indent=2, sort_keys=True),
-        work / "evidence.json": json.dumps(evidence, indent=2, sort_keys=True, default=str),
-        work / "acceptances.json": json.dumps(store.acceptances(mid), indent=2, default=str),
-        work / "repairs.json": json.dumps(store.repairs(mid), indent=2, default=str),
-        work / "manifest.json": json.dumps(manifest, indent=2, sort_keys=True),
-        tree / "README.md": _readme(store, mid, manifest),
+        "ledger.json": ledger.sorted_json(store, mid),
+        "build-sheet.json": json.dumps(store.sheet_get(mid) or {"status": "unconfirmed"}, indent=2, sort_keys=True),
+        "evidence.json": json.dumps(evidence, indent=2, sort_keys=True, default=str),
+        "acceptances.json": json.dumps(store.acceptances(mid), indent=2, default=str),
+        "repairs.json": json.dumps(store.repairs(mid), indent=2, default=str),
+        "manifest.json": json.dumps(manifest, indent=2, sort_keys=True),
+        "README.md": _readme(store, mid, manifest),
     }
-    for path, text in files.items():
-        path.write_text(text, encoding="utf-8")
-    return {"mission_id": mid, "tree": str(tree), "work_dir": str(work),
-            "files": sorted(p.relative_to(tree).as_posix() for p in files)}
+    return {name: text.encode("utf-8") for name, text in files.items()}
 
 
-def package(store: Store, mid: str, out: str | None = None) -> dict:
-    """Sync provenance, then zip the whole mission folder (minus provider binaries) for download."""
-    tree = mission_tree(store, mid)
-    if tree is None or not tree.is_dir():
-        raise ValueError(f"mission {mid} has no generated tree yet; generate before packaging")
-    sync(store, mid)
-    zip_path = Path(out) if out else tree.parent / f"{mid}.zip"
-    members = []
-    with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED) as zf:
-        for path in sorted(tree.rglob("*")):
-            if not path.is_file():
-                continue
-            rel = path.relative_to(tree)
-            if any(part in EXCLUDE_DIRS for part in rel.parts) or path.suffix == ".zip":
-                continue
-            zf.write(path, Path(mid) / rel)
-            members.append(rel.as_posix())
-    return {"mission_id": mid, "zip": str(zip_path), "bytes": zip_path.stat().st_size,
-            "files": members, "download": f"dashboard Files tab -> {zip_path.name}"}
+def sync(store: Store, mid: str, snap=None) -> dict:
+    """Write the records into <mission>/work from the live store. The mission directory must exist."""
+    work = snapshot.output_dir(store.mission_dir(mid))
+    records = _records(store, mid, snap)
+    for name, data in records.items():
+        snapshot.write_file(work, name, data)
+    return {"mission_id": mid, "tree": str(work.parent), "work_dir": str(work),
+            "files": sorted(f"{snapshot.RESERVED}/{name}" for name in records)}
+
+
+def package(store: Store, mid: str) -> dict:
+    """Zip the snapshot and the desk's records to <mission>/work/<mission_id>.zip, from the bytes just read."""
+    tree = store.mission_dir(mid)
+    snap = snapshot.collect(tree)
+    sync(store, mid, snap)
+    members = {f.path: f.data for f in snap.files}
+    members.update({f"{snapshot.RESERVED}/{name}": data for name, data in _records(store, mid, snap).items()})
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as zf:
+        for name in sorted(members):
+            zf.writestr(f"{mid}/{name}", members[name])
+    path = snapshot.write_file(snapshot.output_dir(tree), f"{mid}.zip", buffer.getvalue())
+    return {"mission_id": mid, "zip": str(path), "bytes": path.stat().st_size, "files": sorted(members),
+            "snapshot": snap.digest, "deliverable": gates.delivery_gate(store, mid, snap)["allowed"]}

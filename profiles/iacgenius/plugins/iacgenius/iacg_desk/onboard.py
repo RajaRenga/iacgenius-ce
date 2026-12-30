@@ -13,7 +13,7 @@ import shutil
 import tempfile
 from pathlib import Path
 
-from . import schema_okf, tool_env, versions
+from . import schema_okf, tool_env, toolchain, versions
 from .store import now
 from .validate import default_runner, _version
 
@@ -37,6 +37,8 @@ def onboard(store, runner=None, which=shutil.which, confirmed_by=None) -> dict:
     desired = {"terraform": versions.terraform_version(), "tflint": versions.BASELINE["tflint"],
                "checkov": versions.BASELINE["checkov"],
                "providers": {p: os.environ.get(f"IACG_{p.upper()}_PROVIDER_VERSION", v) for p, v in PROVIDERS.items()}}
+    for provider, version in desired["providers"].items():
+        toolchain.check_provider(provider, version)
     if record_path.is_file():
         try:
             prior = json.loads(record_path.read_text(encoding="utf-8"))
@@ -47,18 +49,18 @@ def onboard(store, runner=None, which=shutil.which, confirmed_by=None) -> dict:
     runner = runner or default_runner
     cache = store.data_dir / "plugins"
     cache.mkdir(parents=True, exist_ok=True)
-    env = tool_env(TF_PLUGIN_CACHE_DIR=str(cache))
-    observed = {name: _version(runner, which, name) for name in ("terraform", "tflint", "checkov")}
+    observed = {name: _version(runner, which, name, str(cache), tool_env()) for name in ("terraform", "tflint", "checkov")}
     steps = {}
     if which("terraform") is None:
         steps["warm"] = {"status": "NOT_RUN", "reason": "terraform binary not found; nothing downloaded"}
         for provider, version in desired["providers"].items():
             steps[f"schema:{provider}"] = schema_okf.extract(store, provider, version, runner=runner, which=which)
     else:
-        with tempfile.TemporaryDirectory(prefix="iacg-onboard-") as tmp:
+        with tempfile.TemporaryDirectory(prefix="iacg-onboard-", ignore_cleanup_errors=True) as tmp:
             required = "\n".join(
                 f"    {p} = {{\n      source = \"{schema_okf.PROVIDER_SOURCE[p]}\"\n      version = \"{v}\"\n    }}"
                 for p, v in desired["providers"].items())
+            env = toolchain.environment(cache, Path(tmp))
             Path(tmp, "main.tf").write_text(f"terraform {{\n  required_providers {{\n{required}\n  }}\n}}\n",
                                             encoding="utf-8")
             rc, out, err = runner(["terraform", f"-chdir={tmp}", "init", "-backend=false", "-input=false"], tmp, env)

@@ -6,7 +6,7 @@ import json
 import sys
 
 from . import (board, build_sheet, capability, deliver, gates, knowledge, ledger, onboard, pickup,
-               repair, resolver, schema_okf, validate, versions, workspace)
+               repair, resolver, schema_okf, snapshot, validate, versions, workspace)
 from .store import Store
 
 
@@ -20,7 +20,8 @@ def _pair(text: str) -> tuple[str, str]:
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="iacg_desk", description="IaC Genius CE desk: deterministic mission state, "
                                      "evidence, gates and delivery. Never applies infrastructure.")
-    parser.add_argument("--home", help="data dir (default: env IACG_HOME or ./iacg-data)")
+    parser.add_argument("--home", required=True, help="data folder of one profile")
+    parser.add_argument("--work", required=True, help="missions folder: one directory per mission")
     sub = parser.add_subparsers(dest="cmd", required=True)
 
     p = sub.add_parser("create", help="create a mission and its decision ledger")
@@ -28,7 +29,6 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--provider", default="aws", choices=["aws", "azure", "gcp"])
     p.add_argument("--iac-tool", default="terraform", choices=["terraform", "opentofu"])
     p.add_argument("--build-tier", default="minimal", choices=["minimal", "standard", "enterprise"])
-    p.add_argument("--tree", help="mission tree (generated Terraform lives here)")
     p.add_argument("--requirement", help="the user's plain-language request (STATED)")
     p.add_argument("--set", action="append", default=[], metavar="KEY=VALUE", help="STATED ledger row")
     p.add_argument("--default", action="append", default=[], metavar="KEY=VALUE", help="SOURCE ledger row")
@@ -52,6 +52,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     p = sub.add_parser("confirm", help="freeze the build sheet (one hash); generation runs only on this revision")
     p.add_argument("mission_id"); p.add_argument("--by", required=True, help="the human's name")
+    p.add_argument("--sheet-hash", required=True, help="hash of the reviewed sheet")
 
     p = sub.add_parser("pin", help="pin terraform/provider versions into the ledger")
     p.add_argument("mission_id")
@@ -64,8 +65,8 @@ def build_parser() -> argparse.ArgumentParser:
     p = sub.add_parser("brief", help="high-level design summary + compiled expert generation context")
     p.add_argument("mission_id"); p.add_argument("--json", action="store_true")
 
-    p = sub.add_parser("rules-check", help="run the deterministic expert-rule detectors over the mission tree")
-    p.add_argument("mission_id"); p.add_argument("--tree")
+    p = sub.add_parser("rules-check", help="run the deterministic expert-rule detectors over the mission files")
+    p.add_argument("mission_id")
 
     p = sub.add_parser("status", help="mission status, evidence and gate")
     p.add_argument("mission_id")
@@ -74,26 +75,31 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("mission_id")
 
     p = sub.add_parser("validate", help="run the toolchain over the mission tree (fmt/init/validate/tflint/checkov/secrets)")
-    p.add_argument("mission_id"); p.add_argument("--tree")
+    p.add_argument("mission_id")
 
     p = sub.add_parser("schema", help="extract or read the provider schema OKF (once per provider@version)")
-    p.add_argument("provider"); p.add_argument("version")
+    p.add_argument("provider", choices=sorted(schema_okf.PROVIDER_SOURCE)); p.add_argument("version")
     p.add_argument("--resource", action="append", default=[], help="resource type to excerpt")
 
     p = sub.add_parser("repair", help="record one bounded repair attempt")
     p.add_argument("mission_id"); p.add_argument("--note", default="")
 
+    p = sub.add_parser("review", help="what an approval covers: files, hashes, gate and build-sheet hash")
+    p.add_argument("mission_id")
+
     p = sub.add_parser("approve", help="record a named human acceptance (delivery, or one soft finding)")
     p.add_argument("mission_id"); p.add_argument("--by", required=True)
+    p.add_argument("--snapshot", required=True, help="digest of the reviewed files (see review)")
     p.add_argument("--finding", help="finding id to accept; omit for delivery approval")
     p.add_argument("--reason", default="accepted by human")
 
     p = sub.add_parser("deliver", help="GitHub PR whose body is the ledger, then read-back")
     p.add_argument("mission_id"); p.add_argument("--repo", required=True, help="owner/name")
-    p.add_argument("--base", default="main"); p.add_argument("--tree")
+    p.add_argument("--base", default="main")
+    p.add_argument("--snapshot", required=True, help="digest of the approved files")
 
-    p = sub.add_parser("package", help="sync the work/ provenance folder and zip the whole mission folder for download")
-    p.add_argument("mission_id"); p.add_argument("--out", help="zip path (default: <workspace>/<mission_id>.zip)")
+    p = sub.add_parser("package", help="write the mission's records and zip its files to work/<mission_id>.zip")
+    p.add_argument("mission_id")
 
     p = sub.add_parser("remember", help="store a durable profile fact reused across missions (e.g. region=us-east-1)")
     p.add_argument("pair", metavar="KEY=VALUE")
@@ -113,16 +119,17 @@ def build_parser() -> argparse.ArgumentParser:
 
     p = sub.add_parser("serve", help="Unix-socket JSON API for the plugin")
     p.add_argument("--socket", required=True)
+    p.add_argument("--profile", required=True, help="the one Hermes profile this service answers")
     return parser
 
 
 def main(argv=None) -> int:
     args = build_parser().parse_args(argv)
-    store = Store(args.home)
     try:
+        store = Store(args.home, args.work)
         if args.cmd == "create":
             mid = store.new_mission(args.title, args.provider, args.iac_tool, args.build_tier,
-                                    tree=args.tree, attempts_allowed=repair.budget())
+                                    attempts_allowed=repair.budget())
             if args.requirement:
                 ledger.add(store, mid, "user_requirements", args.requirement)
             for text in args.set:
@@ -133,9 +140,9 @@ def main(argv=None) -> int:
                 ledger.add(store, mid, key, value, origin="SOURCE", source=args.source)
             for key in args.must_ask:
                 ledger.add(store, mid, key, origin="MUST_ASK", rationale="costly or irreversible; no source could supply it")
-            versions.pin(store, mid)
+            versions.pin(store, mid, iac_tool=args.iac_tool)
             ready, keys = ledger.generation_ready(store, mid)
-            print(json.dumps({"mission_id": mid, "generation_ready": ready, "must_ask": keys}, indent=2))
+            print(json.dumps({"mission_id": mid, "tree": str(store.mission_dir(mid)), "generation_ready": ready, "must_ask": keys}, indent=2))
         elif args.cmd == "answer":
             ledger.answer(store, args.mission_id, args.key, args.value)
             ready, keys = ledger.generation_ready(store, args.mission_id)
@@ -149,7 +156,7 @@ def main(argv=None) -> int:
         elif args.cmd == "sheet":
             print(json.dumps(build_sheet.assemble(store, args.mission_id), indent=2))
         elif args.cmd == "confirm":
-            print(json.dumps(build_sheet.confirm(store, args.mission_id, confirmed_by=args.by), indent=2))
+            print(json.dumps(build_sheet.confirm(store, args.mission_id, confirmed_by=args.by, sheet_hash=args.sheet_hash), indent=2))
         elif args.cmd == "pin":
             versions.pin(store, args.mission_id, terraform=args.terraform,
                          providers=dict(_pair(t) for t in args.provider) or None)
@@ -169,10 +176,8 @@ def main(argv=None) -> int:
             mission = store.mission(args.mission_id)
             if mission is None:
                 raise KeyError(f"unknown mission {args.mission_id}")
-            tree = args.tree or mission.get("tree")
-            if not tree:
-                raise ValueError("no mission tree; pass --tree")
-            findings = capability.check(tree, mission["provider"], mission["build_tier"])
+            files = snapshot.collect(store.mission_dir(args.mission_id))
+            findings = capability.check(files.root_hcl(), mission["provider"], mission["build_tier"])
             print(json.dumps({"violations": findings, "count": len(findings)}, indent=2))
         elif args.cmd == "status":
             mission = store.mission(args.mission_id)
@@ -187,7 +192,7 @@ def main(argv=None) -> int:
         elif args.cmd == "pickup":
             print(json.dumps(pickup.pickup(store, args.mission_id), indent=2, default=str))
         elif args.cmd == "validate":
-            packets = validate.run(store, args.mission_id, tree=args.tree)
+            packets = validate.run(store, args.mission_id)
             print(json.dumps([{k: p[k] for k in ("check", "status", "tool") if k in p} |
                               ({"not_run_reason": p["not_run_reason"]} if p.get("not_run_reason") else {})
                               for p in packets], indent=2))
@@ -200,14 +205,13 @@ def main(argv=None) -> int:
         elif args.cmd == "repair":
             print(json.dumps(repair.record_attempt(store, args.mission_id, args.note), indent=2))
         elif args.cmd == "approve":
-            store.accept(args.mission_id, args.finding or gates.DELIVERY_SCOPE, args.by, args.reason)
-            if not args.finding and gates.delivery_gate(store, args.mission_id)["allowed"]:
-                store.set_state(args.mission_id, "approved", None)
-            print(json.dumps(gates.delivery_gate(store, args.mission_id), indent=2))
+            print(json.dumps(gates.approve(store, args.mission_id, args.by, args.reason, args.snapshot, args.finding), indent=2))
+        elif args.cmd == "review":
+            print(json.dumps(gates.review(store, args.mission_id), indent=2))
         elif args.cmd == "deliver":
-            print(json.dumps(deliver.deliver(store, args.mission_id, args.repo, args.base, tree=args.tree), indent=2))
+            print(json.dumps(deliver.deliver(store, args.mission_id, args.repo, args.base, args.snapshot), indent=2))
         elif args.cmd == "package":
-            print(json.dumps(workspace.package(store, args.mission_id, out=args.out), indent=2))
+            print(json.dumps(workspace.package(store, args.mission_id), indent=2))
         elif args.cmd == "remember":
             key, value = _pair(args.pair)
             print(json.dumps(knowledge.remember(store, args.provider, key, value, args.by), indent=2))
@@ -222,8 +226,8 @@ def main(argv=None) -> int:
             print(json.dumps(snap, indent=2) if args.json else board.summary(snap))
         elif args.cmd == "serve":
             from . import server
-            server.serve(args.socket)
-    except (ValueError, KeyError) as exc:
+            server.serve(args.socket, args.profile, store)
+    except (ValueError, KeyError, OSError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2
     return 0

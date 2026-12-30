@@ -1,8 +1,8 @@
 """Dashboard tab backend: serve the board snapshot the desk writes.
 
 The page is <data>/board.html, written by `iacg_desk board`. Refresh asks the desk to re-render the
-snapshot from the durable store, through the same connection the plugin's tools use (the desk service
-when one is configured, else the bundled engine); it is never invented live state.
+snapshot from the durable store, through the same connection the plugin's tools use, for the active
+profile only (its desk service when one is configured, else the bundled engine); it is never invented live state.
 """
 from __future__ import annotations
 
@@ -31,7 +31,10 @@ mission (<code>iacg_mission action=create</code>) or press Refresh once the desk
 
 
 def _path(name: str) -> Path:
-    return Path(core._settings()["home"]) / name
+    try:
+        return Path(core._settings()["home"]) / name
+    except OSError as exc:  # another profile's service, or a profile that no longer exists
+        raise HTTPException(409, str(exc)) from None
 
 
 def _desk(args: list, timeout: int = 300) -> str:

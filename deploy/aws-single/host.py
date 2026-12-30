@@ -188,7 +188,8 @@ def sync_profile():
             shutil.rmtree(old)
     for part in ('skills', f'plugins/{PLUGIN}'):
         shutil.copytree(package / part, profile / part, ignore=shutil.ignore_patterns('__pycache__', 'local.json'))
-    local = json.dumps({'socket': DESK_SOCKET.as_posix(), 'home': DESK_HOME.as_posix(), 'work': WORK_HOME.as_posix()})
+    local = json.dumps({'socket': DESK_SOCKET.as_posix(), 'home': DESK_HOME.as_posix(), 'work': WORK_HOME.as_posix(),
+                        'profile': PROFILE})
     (profile / 'plugins' / PLUGIN / 'local.json').write_text(local)
     # The dashboard also reads tabs from the Hermes home, so the plugin lives there too.
     tab = HERMES_HOME / 'plugins' / PLUGIN
@@ -254,14 +255,12 @@ After=network-online.target
 [Service]
 User={UID}
 Group={UID}
-Environment=PYTHONPATH={DESK_CODE.as_posix()}
-Environment=IACG_HOME={DESK_HOME.as_posix()}
-Environment=TF_PLUGIN_CACHE_DIR={DESK_HOME.as_posix()}/plugins
 Environment=PATH=/usr/local/bin:/usr/bin:/bin
 RuntimeDirectory=iacg
 RuntimeDirectoryMode=0750
 RuntimeDirectoryPreserve=yes
-ExecStart=/usr/bin/python3 -m iacg_desk serve --socket {DESK_SOCKET.as_posix()}
+WorkingDirectory={DESK_CODE.as_posix()}
+ExecStart=/usr/bin/python3 -I {DESK_CODE.as_posix()}/iacg_desk/__main__.py --home {DESK_HOME.as_posix()} --work {WORK_HOME.as_posix()} serve --socket {DESK_SOCKET.as_posix()} --profile {PROFILE}
 Restart=always
 RestartSec=5
 [Install]
