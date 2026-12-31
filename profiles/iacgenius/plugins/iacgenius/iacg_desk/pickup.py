@@ -6,8 +6,6 @@ up front and points to regeneration from the frozen ledger instead of letting th
 """
 from __future__ import annotations
 
-from pathlib import Path
-
 from . import gates
 from .store import Store
 
@@ -16,24 +14,23 @@ def pickup(store: Store, mid: str) -> dict:
     mission = store.mission(mid)
     if mission is None:
         raise KeyError(f"unknown mission {mid}")
-    tree = mission.get("tree")
-    tree_exists = bool(tree and Path(tree).is_dir())
+    tree = str(store.work_dir / mid)
+    tree_exists = store.has_dir(mid)
     evidence = {c: {"status": r["status"], "tool": r["tool"], "version": r["version"],
                     "findings": r["findings"], "not_run_reason": r.get("not_run_reason")}
                 for c, r in store.latest_evidence(mid).items()}
     gate = gates.delivery_gate(store, mid)
     sheet = store.sheet_get(mid) or {}
-    hard_ok = evidence.get("validate", {}).get("status") == "PASS" and \
-        evidence.get("secret_scan", {}).get("status") == "PASS"
+    hard_ok = not any(r.startswith("hard gate") for r in gate["reasons"])
 
     if not tree_exists:
         next_step = ("The generated tree is NOT on disk (lost). The frozen ledger and build sheet survive. "
-                     "Regenerate from the frozen scope (brief -> generate -> validate); do not search for the tree.")
+                     f"Regenerate from the frozen scope into {tree} (brief -> generate -> validate); do not search for the tree.")
     elif not hard_ok:
-        next_step = ("A correctness gate has not passed. Read the failing check's findings, repair the code within "
+        next_step = ("A correctness gate has not passed on the current files. Read the reasons and findings, repair the code within "
                      "the budget, then re-validate. Correctness must pass before delivery.")
     elif gate["allowed"]:
-        next_step = "Ready to deliver. Get a named delivery approval, then deliver a PR or package a ZIP."
+        next_step = "Approved for these exact files. Deliver a PR or package a ZIP."
     else:
         next_step = ("Code is valid; soft findings need a named human decision. Review each finding, accept by name "
                      "with a reason or fix it, then approve delivery.")
@@ -49,6 +46,6 @@ def pickup(store: Store, mid: str) -> dict:
                    for r in store.ledger_rows(mid)],
         "evidence": evidence,
         "gate": {"allowed": gate["allowed"], "reasons": gate["reasons"],
-                 "unaccepted_findings": gate.get("unaccepted_findings", [])},
+                 "unaccepted_findings": gate.get("unaccepted_findings", []), "snapshot": gate.get("snapshot")},
         "next_step": next_step,
     }

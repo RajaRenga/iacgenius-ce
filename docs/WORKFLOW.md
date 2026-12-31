@@ -49,12 +49,14 @@ the ledger, build sheet, evidence, and acceptances — the record of what was de
 
 Once the hard gates pass and the soft findings are decided:
 
-1. **Approve delivery** — *"Approve delivery for m_abc123"* (in your name). This is the human go-ahead.
+1. **Approve delivery** — *"Approve delivery for m_abc123"* (in your name). This is the human go-ahead for the exact
+   files that were checked; if one changes, they are checked and approved again. On the AWS edition an operator
+   [does this and the PR on the host](../deploy/aws-single/README.md#confirm-approve-and-deliver).
 2. Then either:
    - **Deliver a PR** — *"Deliver m_abc123 to owner/repo."* IaCGenius opens a pull request whose body is
      the decision ledger, and reads the commit back to verify it landed. (Delivery needs a GitHub token
      configured; without one it reports `NOT_RUN` rather than pretending.)
-   - **Download your work** — *"Package m_abc123."* This zips the whole mission folder; download it from
+   - **Download your work** — *"Package m_abc123."* This zips the mission into its `work/` folder; download it from
      the Files tab and apply it yourself, wherever you like.
 
 IaCGenius never runs `terraform apply`. Applying is always yours to do, elsewhere, after you have reviewed

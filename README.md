@@ -46,8 +46,9 @@ quietly pass them. It repairs within a bounded budget, then stops and asks a per
 shows up on a board with the tool, the version, and the result. A scanner that did not run is marked
 `NOT_RUN`, never `PASS`.
 
-When you are happy, it opens a PR whose body is the decision ledger, and reads the commit back to confirm
-it landed.
+When you are happy, it opens a PR with exactly the files you approved and the decision ledger as its body, then
+reads the commit back to confirm it landed. On the AWS edition an operator does this last step on the host: see
+[decisions on the host](deploy/aws-single/README.md#confirm-approve-and-deliver).
 
 ## Your work, kept in one folder
 
@@ -96,7 +97,7 @@ Coming from the separate `iacg-desk` and `iacg-board` plugins? See
 
 ## Status
 
-Early build (0.2.0, on Hermes 1.0.8). It proposes validated code and a reviewable PR; it does not apply infrastructure.
+Early build (0.3.0, on Hermes 1.0.8). It proposes validated code and a reviewable PR; it does not apply infrastructure.
 
 ## License
 

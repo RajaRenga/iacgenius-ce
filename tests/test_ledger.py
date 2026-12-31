@@ -14,7 +14,7 @@ def test_must_ask_blocks_generation(store, mid):
 def test_must_ask_blocks_validate(store, mid, tree):
     ledger.add(store, mid, "budget_ceiling", origin="MUST_ASK")
     with pytest.raises(ValueError, match="MUST_ASK"):
-        validate.run(store, mid, tree=tree)
+        validate.run(store, mid)
 
 
 def test_answer_unblocks(store, mid):

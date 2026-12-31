@@ -1,18 +1,20 @@
 """Run the deterministic toolchain over a mission tree; every check becomes an evidence row.
 
-Wire shape: contracts/validation-packet.schema.json. A scanner that cannot run is
+The checks run on a private copy of the mission's snapshot, and every row names that snapshot, so evidence
+only ever counts for the files that were checked. Wire shape: contracts/validation-packet.schema.json. A scanner that cannot run is
 NOT_RUN with a reason — never PASS. `runner(args, cwd, env) -> (rc, stdout, stderr)`
 and `which(name)` are injectable so tests need no real toolchain.
 """
 from __future__ import annotations
 
 import json
-import os
 import re
 import shutil
 import subprocess
+import tempfile
+from pathlib import Path
 
-from . import __version__, ledger, tool_env
+from . import __version__, ledger, snapshot, toolchain, versions
 from .store import now
 
 SECRET_PATTERNS = [
@@ -40,11 +42,11 @@ def default_runner(args, cwd=None, env=None):
     return proc.returncode, proc.stdout or "", proc.stderr or ""
 
 
-def _version(runner, which, binary):
+def _version(runner, which, binary, cwd=None, env=None):
     if which(binary) is None:
         return None
     try:
-        rc, out, err = runner([binary, "--version"], None, None)
+        rc, out, err = runner([binary, "--version"], cwd, env)
     except (OSError, subprocess.SubprocessError):
         return "unknown"
     match = re.search(r"\d+\.\d+\.\d+", (out or "") + (err or ""))
@@ -76,22 +78,16 @@ def _finding(fid, message, severity="medium", file=None, line=None, rule_id=None
     return f
 
 
-def secret_scan(tree):
-    """stdlib secret scanner; reports file+line only, never the secret value."""
+def secret_scan(files):
+    """stdlib secret scanner over every file that ships; reports file+line only, never the secret value."""
     findings = []
-    for path in sorted(tree.rglob("*")):
-        if not path.is_file() or ".terraform" in path.parts or path.stat().st_size > 2_000_000:
-            continue
-        try:
-            text = path.read_text(encoding="utf-8", errors="strict")
-        except (UnicodeDecodeError, OSError):
-            continue
-        for n, line_text in enumerate(text.splitlines(), 1):
+    for item in files:
+        for n, line_text in enumerate(item.data.decode("utf-8").splitlines(), 1):
             for name, pattern in SECRET_PATTERNS:
                 if pattern.search(line_text):
-                    findings.append(_finding(f"secret:{name}:{path.relative_to(tree).as_posix()}:{n}",
+                    findings.append(_finding(f"secret:{name}:{item.path}:{n}",
                                              f"{name} pattern at line {n} (value withheld)", "critical",
-                                             path.relative_to(tree).as_posix(), n, name))
+                                             item.path, n, name))
     return findings
 
 
@@ -125,80 +121,136 @@ def _parse_findings(check, out, err):
     return findings or [_finding(f"{check}:raw", (err or out or "tool failed").strip()[-500:], "high")]
 
 
-def run(store, mid, tree=None, runner=None, which=shutil.which):
+def _init(runner, binary, stack, cwd, env, upgrade=False):
+    return runner([binary, f"-chdir={stack}", "init", "-backend=false", "-input=false", "-get=false", "-no-color"]
+                  + (["-upgrade"] if upgrade else []), cwd, env)
+
+
+def _message(out, err):
+    return " ".join((err or out or "no output").replace("│", " ").split())[:400]
+
+
+def _refused(rule, problems):
+    return [_finding(f"{rule}:{i}", text, "high", rule_id=rule) for i, text in enumerate(problems)]
+
+
+def _terraform_validate(runner, binary, stack, cwd, env, pinned):
+    """(status, findings, not_run_reason, exit code). Nothing the project selected runs before it is checked."""
+    rc, out, err = runner([binary, f"-chdir={stack}", "get", "-no-color"], cwd, toolchain.offline(env))
+    if rc != 0:
+        return "FAIL", _refused("project-modules", [
+            f"{binary} get failed (remote modules are not downloaded, only this mission's own directories are "
+            f"used): {_message(out, err)}"]), None, rc
+    problems = toolchain.module_problems(stack)
+    if problems:
+        return "FAIL", _refused("project-module", problems), None, 1
+    rc, out, err = _init(runner, binary, stack, cwd, env)
+    if rc != 0 and (stack / snapshot.LOCK).is_file():  # the lock may be older than the versions now asked for
+        rc, out, err = _init(runner, binary, stack, cwd, env, upgrade=True)
+    if rc != 0:
+        return "NOT_RUN", None, f"init failed (exit {rc}): {_message(out, err)}", None
+    for attempt in range(2):
+        got, listing, err = runner([binary, f"-chdir={stack}", "version", "-json"], cwd, env)
+        try:
+            selections = json.loads(listing)["provider_selections"] or {}
+            if got != 0:
+                raise ValueError(err)
+        except (ValueError, KeyError, TypeError):
+            return "NOT_RUN", None, "the selected provider versions could not be read", None
+        problems = toolchain.provider_problems(selections, pinned)
+        if problems:
+            return "FAIL", _refused("project-provider", problems), None, 1
+        rc, out, err = runner([binary, f"-chdir={stack}", "validate", "-json"], cwd, env)
+        # A shared provider cache can race a concurrent init, leaving a lock file whose checksums do not match
+        # the cached package. Recompute the lock from the real package and retry once; then report honestly.
+        if rc == 0 or attempt or not _lock_checksum_mismatch(out, err):
+            break
+        _init(runner, binary, stack, cwd, env, upgrade=True)
+    return "PASS" if rc == 0 else "FAIL", _parse_findings("validate", out, err) if rc else None, None, rc
+
+
+def run(store, mid, runner=None, which=shutil.which):
     mission = store.mission(mid)
     if mission is None:
         raise KeyError(f"unknown mission {mid}")
     ready, keys = ledger.generation_ready(store, mid)
     if not ready:
         raise ValueError(f"MUST_ASK unanswered: {', '.join(keys)} — ask before generating or validating")
-    from pathlib import Path
-    tree = Path(tree or mission["tree"] or "")
-    if not tree.is_dir():
-        raise ValueError(f"mission tree not found: {tree}")
+    tree = store.mission_dir(mid)
+    snap = snapshot.collect(tree)
     runner = runner or default_runner
-    binary = "tofu" if mission["iac_tool"] == "opentofu" else "terraform"
+    binary = toolchain.binary(mission["iac_tool"])
     attempt = mission["attempts_spent"] + 1
-    cache = store.data_dir / "plugins"
-    cache.mkdir(parents=True, exist_ok=True)
-    env = tool_env(TF_PLUGIN_CACHE_DIR=str(cache))
     packets = []
 
-    def record(pkt):
-        store.evidence_add(mid, pkt)
-        packets.append(pkt)
+    def record(check, status, tool, version, **more):
+        packets.append(_packet(mid, attempt, check, status, tool, version, **more))
 
-    tf_version = _version(runner, which, binary)
-    if tf_version is None:
-        for check in ("fmt", "validate"):
-            record(_packet(mid, attempt, check, "NOT_RUN", binary, None,
-                           not_run_reason=f"{binary} binary not found"))
-    else:
-        rc, out, err = runner([binary, "fmt", "-check", "-recursive", str(tree)], None, env)
-        record(_packet(mid, attempt, "fmt", "PASS" if rc == 0 else "FAIL", binary, tf_version,
-                       [_finding(f"fmt:{i}", f"not formatted: {name.strip()}", "low", name.strip())
-                        for i, name in enumerate(out.splitlines()) if name.strip()] if rc else None,
-                       exit_code=rc))
-        # init: shared provider cache; init symlinks from it on Linux (no per-mission downloads). No -plugin-dir,
-        # which would disable cache-based installation.
-        rc, out, err = runner([binary, f"-chdir={tree}", "init", "-backend=false", "-input=false"], str(tree), env)
-        if rc != 0:
-            record(_packet(mid, attempt, "validate", "NOT_RUN", binary, tf_version,
-                           not_run_reason=f"init failed (exit {rc}): {(err or out).strip()[-300:]}"))
+    with tempfile.TemporaryDirectory(prefix="iacg-validate-", ignore_cleanup_errors=True) as tmp:
+        # Tools start in an empty directory and see only the copy: a config file next to the project, or the
+        # project itself, cannot change how they load.
+        scratch = Path(tmp).resolve()
+        stack, cwd = scratch / "stack", scratch / "cwd"
+        stack.mkdir()
+        cwd.mkdir()
+        snap.write_to(stack)
+        env = toolchain.environment(store.data_dir / "plugins", scratch)
+        cwd = str(cwd)
+
+        status = "NOT_RUN"
+        tf_version = _version(runner, which, binary, cwd, env)
+        if tf_version is None:
+            for check in ("fmt", "validate"):
+                record(check, "NOT_RUN", binary, None, not_run_reason=f"{binary} binary not found")
         else:
-            rc, out, err = runner([binary, f"-chdir={tree}", "validate", "-json"], str(tree), env)
-            # A shared provider cache can race a concurrent init, leaving a lock file whose checksums do
-            # not match the cached package. Recompute the lock from the real package (-upgrade) and retry
-            # once; if it still fails, report FAIL honestly.
-            if rc != 0 and _lock_checksum_mismatch(out, err):
-                runner([binary, f"-chdir={tree}", "init", "-backend=false", "-input=false", "-upgrade"], str(tree), env)
-                rc, out, err = runner([binary, f"-chdir={tree}", "validate", "-json"], str(tree), env)
-            record(_packet(mid, attempt, "validate", "PASS" if rc == 0 else "FAIL", binary, tf_version,
-                           _parse_findings("validate", out, err) if rc else None, exit_code=rc))
+            rc, out, err = runner([binary, "fmt", "-check", "-recursive", "-no-color", str(stack)], cwd, env)
+            names = [n.strip().replace("\\", "/").removeprefix(stack.as_posix() + "/") for n in out.splitlines() if n.strip()]
+            record("fmt", "PASS" if rc == 0 else "FAIL", binary, tf_version, exit_code=rc,
+                   findings=([_finding(f"fmt:{name}", f"not formatted: {name}", "low", name) for name in names]
+                             or _parse_findings("fmt", None, err)) if rc else None)
+            status, findings, reason, rc = _terraform_validate(runner, binary, stack, cwd, env,
+                                                               versions.read(store, mid)["providers"])
+            record("validate", status, binary, tf_version, findings=findings, not_run_reason=reason, exit_code=rc)
+            # init pins the provider checksums; that file ships, so it belongs to the snapshot. After a failure
+            # it is dropped with the copy: a lock on a refused version would block the repair.
+            lock = stack / snapshot.LOCK
+            if status == "PASS" and lock.is_file():
+                files = {f.path: f.data for f in snap.files}
+                files[snapshot.LOCK] = lock.read_bytes()
+                shipped = snapshot.build(files)
+                if shipped != snap:
+                    if snapshot.collect(tree) != snap:
+                        raise ValueError("the mission's files changed during validation; validate again")
+                    snapshot.write_file(tree, snapshot.LOCK, files[snapshot.LOCK])
+                    snap = shipped
 
-    for check, binary_name, args in (
-            ("tflint", "tflint", ["tflint", "--format", "json", "--chdir", str(tree)]),
-            ("checkov", "checkov", ["checkov", "-d", str(tree), "-o", "json", "--quiet"])):
-        version = _version(runner, which, binary_name)
-        if version is None:
-            record(_packet(mid, attempt, check, "NOT_RUN", binary_name, None,
-                           not_run_reason=f"{binary_name} binary not found"))
-            continue
-        try:
-            rc, out, err = runner(args, str(tree), env)
-        except (OSError, subprocess.SubprocessError) as exc:
-            record(_packet(mid, attempt, check, "NOT_RUN", binary_name, version, not_run_reason=str(exc)[:300]))
-            continue
-        record(_packet(mid, attempt, check, "PASS" if rc == 0 else "FAIL", binary_name, version,
-                       _parse_findings(check, out, err) if rc else None, exit_code=rc))
+        for check, args in (("tflint", ["tflint", "--format", "json", "--chdir", str(stack)]),
+                            ("checkov", ["checkov", "-d", str(stack), "-o", "json", "--quiet"])):
+            version = _version(runner, which, check, cwd, env)
+            if version is None:
+                record(check, "NOT_RUN", check, None, not_run_reason=f"{check} binary not found")
+                continue
+            try:
+                rc, out, err = runner(args, cwd, env)
+            except (OSError, subprocess.SubprocessError) as exc:
+                record(check, "NOT_RUN", check, version, not_run_reason=str(exc)[:300])
+                continue
+            record(check, "PASS" if rc == 0 else "FAIL", check, version, exit_code=rc,
+                   findings=_parse_findings(check, out.replace("../stack/", ""), err) if rc else None)
 
-    findings = secret_scan(tree)
-    record(_packet(mid, attempt, "secret_scan", "FAIL" if findings else "PASS", "iacg-secret-scan", __version__,
-                   findings or None))
+        findings = secret_scan(snap.files)
+        record("secret_scan", "FAIL" if findings else "PASS", "iacg-secret-scan", __version__, findings=findings or None)
+        copied = {f.path: f.data for f in snapshot.collect(stack).files}
+        if snapshot.LOCK not in {f.path for f in snap.files}:
+            copied.pop(snapshot.LOCK, None)
+        elif status != "PASS":
+            copied[snapshot.LOCK] = next(f.data for f in snap.files if f.path == snapshot.LOCK)
+        if snapshot.build(copied) != snap or snapshot.collect(tree) != snap:
+            raise ValueError("the mission's files changed during validation; validate again")
 
-    store.update_mission(mid, tree=str(tree))
-    statuses = {p["check"]: p["status"] for p in packets}
-    if "FAIL" in statuses.values():
+    for packet in packets:
+        store.evidence_add(mid, packet, snap.digest)
+    if "FAIL" in {p["status"] for p in packets}:
         store.set_state(mid, "failed", "one or more checks failed; repair is bounded")
     else:
         store.set_state(mid, "validated", None)

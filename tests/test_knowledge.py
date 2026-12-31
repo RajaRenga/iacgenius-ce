@@ -33,7 +33,8 @@ def test_stated_overrides_knowledge(store):
 def test_confirm_auto_learns_profile_keys(store, mid):
     resolver.resolve(store, mid, stated={"region": "eu-west-1", "naming.prefix": "acme", "environment": "prod"}, ask=False)
     versions.pin(store, mid)
-    build_sheet.confirm(store, mid, confirmed_by="rajagopal")
+    build_sheet.confirm(store, mid, confirmed_by="rajagopal",
+                        sheet_hash=build_sheet.assemble(store, mid)["sheet_hash"])
     facts = {f["key"]: f["value"] for f in knowledge.facts(store, "aws")}
     assert facts.get("region") == "eu-west-1"
     assert facts.get("naming.prefix") == "acme"

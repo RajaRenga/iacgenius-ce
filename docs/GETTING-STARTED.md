@@ -221,13 +221,16 @@ are one click away in the Nous-approved catalog:
 
 Once the hard gates pass and the soft findings are decided:
 
+> On the AWS edition, confirming, approving and delivering are done by an operator on the host:
+> [the commands](../deploy/aws-single/README.md#confirm-approve-and-deliver). With just the plugin, ask in chat as below.
+
 1. **Approve delivery** — *"Approve delivery for m_61a2d472f3ec"* (in your name). This is the human
    go-ahead; without it the gate refuses.
 2. Then either:
    - **Deliver a PR** — *"Deliver m_61a2d472f3ec to owner/repo."* IaCGenius opens a pull request whose
      body is the decision ledger, and **reads the commit back** to confirm it landed. (Delivery needs a
      GitHub token configured; without one it reports `NOT_RUN` rather than pretending.)
-   - **Download your work** — *"Package m_61a2d472f3ec."* This zips the whole mission folder; download
+   - **Download your work** — *"Package m_61a2d472f3ec."* This zips the mission into its `work/` folder; download
      it from the Files tab and apply it yourself, wherever you like.
 
 ![The Files tab: the mission folder and its single ZIP download](media/screens/guide-05-files-zip.png)
@@ -256,7 +259,7 @@ what was finalized and who did what:
 - `repairs.json` — the bounded repair attempts spent.
 - `manifest.json` — the session↔folder map, revision, and a resume hint.
 
-A `README.md` in the folder explains how to pick it up again. `package` zips the whole folder (minus
+A `README.md` in `work/` explains how to pick it up again. `package` zips the whole folder (minus
 provider binaries) so you can download it from the Files tab and explore it offline.
 
 ### Optional: survive an instance change
@@ -320,7 +323,7 @@ remembered conventions carry forward unless you override them for a special requ
 
 ---
 
-*Early build (0.2.0). It proposes validated code and a reviewable PR; it does not apply infrastructure.
+*Early build (0.3.0). It proposes validated code and a reviewable PR; it does not apply infrastructure.
 The deeper user path — board → investigate → decide → finish → resume — is in
 [`WORKFLOW.md`](WORKFLOW.md). Deployment details are in
 [`deploy/aws-single/README.md`](../deploy/aws-single/README.md).*

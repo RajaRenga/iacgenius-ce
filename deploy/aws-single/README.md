@@ -34,6 +34,25 @@ SSM port-forward to `http://127.0.0.1:9126`. The login is in `/data/hermes/iacge
 - Stop: `running = false` and apply (scale to zero). State stays in S3. Start: `running = true`.
 - Remove: `terraform destroy`. The bucket is kept unless `delete_data_on_destroy = true`.
 
+## Confirm, approve and deliver
+The desk service answers any process that can reach its socket, so it does not take these three decisions. An operator
+takes them on the instance (SSM session, as root), after reading the files:
+
+```bash
+desk() { sudo -u '#10000' --preserve-env=IACG_GITHUB_TOKEN /usr/bin/python3 -I /opt/iacg/src/iacg_desk/__main__.py --home /data/iacg --work /data/iacg-work "$@"; }
+desk review m_abc123                                          # files, snapshot, gate and sheet hash
+desk confirm m_abc123 --by "Ana" --sheet-hash <sheet_hash>
+desk approve m_abc123 --by "Ana" --snapshot <snapshot> [--finding CKV_AWS_18 --reason "central logging"]
+read -rs IACG_GITHUB_TOKEN && export IACG_GITHUB_TOKEN        # only for deliver
+desk deliver m_abc123 --repo owner/name --base main --snapshot <snapshot>
+```
+
+Without that step, `package` still gives a zip of the validated files to review and use.
+
+## Upgrade to 0.3.0
+Rebuild the archive and replace the instance as below. Missions are kept, but validation results and approvals from
+earlier versions name no snapshot, so validate a mission again before approving it.
+
 ## Upgrade to 0.2.0 (Hermes 1.0.8, one plugin)
 Rebuild the archive, `terraform apply`, then replace the instance (`running = false`, apply, `running = true`, apply).
 - Force a checkpoint first (`systemctl start iacgenius-checkpoint.service`) and keep a copy of the bucket's `state/`
